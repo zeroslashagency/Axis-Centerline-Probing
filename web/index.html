@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Rotary Centerline Solver</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<header>
+  <h1>Rotary-Axis Centerline Solver</h1>
+  <p class="sub">5-axis machine (X,Y,Z + B,C). Probe a sphere at rotary angles &rarr; find the center of rotation. Runs fully offline in your browser.</p>
+</header>
+
+<nav class="tabs" id="tabs">
+  <button class="tab active" data-tab="forward">Forward calc</button>
+  <button class="tab" data-tab="fit">Least-squares fit</button>
+  <button class="tab" data-tab="sensitivity">Sensitivity</button>
+  <button class="tab" data-tab="inverse">Inverse solver</button>
+  <button class="tab" data-tab="about">How it works</button>
+</nav>
+
+<!-- ===================== FORWARD ===================== -->
+<section class="panel active" id="forward">
+  <h2>Forward calculator</h2>
+  <p class="hint">Enter the measured values; the centerline offset (the number you type into the control) updates live. Defaults reproduce the source spreadsheet's worked example.</p>
+  <div class="model-switch">
+    <label><input type="radio" name="fwdmodel" value="vmx" checked /> VMX field calc (B-axis)</label>
+    <label><input type="radio" name="fwdmodel" value="bc" /> Full BC calc (B + C)</label>
+  </div>
+  <div class="cols">
+    <div class="inputs" id="fwd-inputs"></div>
+    <div class="outputs">
+      <h3>Centerline (destination)</h3>
+      <div id="fwd-outputs" class="result-grid"></div>
+      <button id="fwd-reset" class="ghost">Reset to defaults</button>
+    </div>
+  </div>
+</section>
+
+<!-- ===================== FIT ===================== -->
+<section class="panel" id="fit">
+  <h2>Least-squares circle fit (many angles)</h2>
+  <p class="hint">The vendor-endorsed method. Enter measured sphere-center positions (X,Y,Z) at several rotary angles, one per line as <code>x, y, z</code>. The fitted circle center is the axis pivot; RMS is the fit residual (quality).</p>
+  <div class="model-switch">
+    <label><input type="radio" name="fitplane" value="XZ" checked /> B / tilt axis (plane X-Z)</label>
+    <label><input type="radio" name="fitplane" value="XY" /> C / rotary axis (plane X-Y)</label>
+  </div>
+  <div class="cols">
+    <div class="inputs">
+      <textarea id="fit-points" rows="12" spellcheck="false"></textarea>
+      <div class="row-btns">
+        <button id="fit-run">Fit</button>
+        <button id="fit-sample" class="ghost">Load sample data</button>
+      </div>
+      <div id="fit-result" class="result-grid"></div>
+    </div>
+    <div class="outputs">
+      <canvas id="fit-canvas" width="420" height="420"></canvas>
+      <p class="canvas-cap">Blue = probed sphere centers &middot; red + = fitted axis center &middot; grey = best-fit circle</p>
+    </div>
+  </div>
+</section>
+
+<!-- ===================== SENSITIVITY ===================== -->
+<section class="panel" id="sensitivity">
+  <h2>Sensitivity &amp; exact correction</h2>
+  <p class="hint">Every formula is linear, so each output moves by an exact constant <em>gain</em> per unit of input. Perturb an input and see the predicted vs actual output change (they match to machine precision).</p>
+  <div class="cols">
+    <div class="inputs">
+      <h3>Gain table (B-axis, VMX)</h3>
+      <div id="sens-gains" class="gain-table"></div>
+    </div>
+    <div class="outputs">
+      <h3>Exact-correction solver</h3>
+      <p class="hint">Given a target centerline value, which single input move lands it exactly on target?</p>
+      <label>Output <select id="sens-output"></select></label>
+      <label>Target (mm) <input type="number" id="sens-target" step="0.0001" /></label>
+      <label>Adjust via input <select id="sens-input"></select></label>
+      <button id="sens-solve">Solve move</button>
+      <div id="sens-result" class="result-grid"></div>
+    </div>
+  </div>
+</section>
+
+<!-- ===================== INVERSE ===================== -->
+<section class="panel" id="inverse">
+  <h2>Inverse solver</h2>
+  <div class="warn">
+    <strong>Honest note:</strong> with 2 outputs and 4 field inputs this problem is
+    <em>underdetermined</em> — infinitely many input sets produce the same centerline.
+    So this does not uniquely recover "what went wrong." It returns the smallest-change
+    (minimum-norm) solution and the complete set of single-fault-per-axis scenarios,
+    each of which reproduces the observed outputs exactly. Use 3+ angles and the
+    least-squares fit for rigorous work.
+  </div>
+  <div class="cols">
+    <div class="inputs">
+      <h3>Observed output change (measured &minus; reference)</h3>
+      <label>&Delta; B_centerline_X (mm) <input type="number" id="inv-dx" step="0.0001" value="0.001" /></label>
+      <label>&Delta; B_centerline_Z (mm) <input type="number" id="inv-dz" step="0.0001" value="-0.00075" /></label>
+      <button id="inv-solve">Solve</button>
+    </div>
+    <div class="outputs">
+      <div id="inv-result"></div>
+    </div>
+  </div>
+</section>
+
+<!-- ===================== ABOUT ===================== -->
+<section class="panel" id="about">
+  <h2>How it works</h2>
+  <div class="prose">
+    <p>When a rotary axis turns, a sphere fixed to the table sweeps a <strong>circle</strong>. The center of that circle is the axis's <strong>center of rotation</strong> (pivot / centerline). Probe the sphere center at several angles, fit the circle, and its center is the offset you enter into the control.</p>
+    <h3>Two methods</h3>
+    <ul>
+      <li><strong>Difference-and-halve</strong> (2 opposite angles): <code>offset = (m&#8330; &minus; m&#8331;) / 2</code>. Quick field check. This is the shortcut the source workbooks use.</li>
+      <li><strong>Least-squares circle/sphere fit</strong> (many angles): robust, averages out probing noise. Vendor-endorsed.</li>
+    </ul>
+    <h3>The "4-axis / 3-input" clarification</h3>
+    <p>The machine is <strong>5-axis</strong>: X,Y,Z linear + B,C rotary. Each measurement is 3 linear numbers (the sphere center's X,Y,Z). The rotary axis is the <em>station you park at</em>, not a measured input &mdash; so it's "3 linear inputs, indexed by 1 rotary angle," not a 4th input.</p>
+    <h3>Per-axis split</h3>
+    <p><strong>B</strong> (tilt, about a horizontal line) &rarr; centerline in <strong>X and Z</strong>. <strong>C</strong> (about the vertical line) &rarr; centerline in <strong>X and Y</strong>.</p>
+    <p class="hint">Full write-up, sources, and evidence tags are in <code>ROTARY_CENTERLINE.md</code>. All math here is validated against the source spreadsheets to ~1e-14 mm.</p>
+  </div>
+</section>
+
+<footer>
+  <span>Offline &middot; no server, no dependencies &middot; MIT</span>
+</footer>
+
+<script src="js/centerline.js"></script>
+<script src="js/fit.js"></script>
+<script src="js/inverse.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,483 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Inverse Centerline Solver - Web Interface</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 20px;
+        }
+        
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            background: white;
+            border-radius: 20px;
+            box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+            overflow: hidden;
+        }
+        
+        .header {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 30px;
+            text-align: center;
+        }
+        
+        .header h1 {
+            font-size: 2.5em;
+            margin-bottom: 10px;
+        }
+        
+        .header p {
+            font-size: 1.1em;
+            opacity: 0.9;
+        }
+        
+        .main-content {
+            padding: 30px;
+        }
+        
+        .section {
+            background: #f8f9fa;
+            border-radius: 10px;
+            padding: 25px;
+            margin-bottom: 20px;
+            border-left: 4px solid #667eea;
+        }
+        
+        .section h2 {
+            color: #667eea;
+            margin-bottom: 15px;
+            font-size: 1.5em;
+        }
+        
+        .input-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+            gap: 15px;
+            margin-bottom: 20px;
+        }
+        
+        .input-group {
+            display: flex;
+            flex-direction: column;
+        }
+        
+        .input-group label {
+            font-weight: 600;
+            margin-bottom: 5px;
+            color: #333;
+            font-size: 0.9em;
+        }
+        
+        .input-group input {
+            padding: 12px;
+            border: 2px solid #e0e0e0;
+            border-radius: 8px;
+            font-size: 1em;
+            transition: all 0.3s;
+        }
+        
+        .input-group input:focus {
+            outline: none;
+            border-color: #667eea;
+            box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1);
+        }
+        
+        .btn {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            border: none;
+            padding: 15px 30px;
+            border-radius: 8px;
+            font-size: 1.1em;
+            font-weight: 600;
+            cursor: pointer;
+            transition: transform 0.2s, box-shadow 0.2s;
+            margin-right: 10px;
+            margin-bottom: 10px;
+        }
+        
+        .btn:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 10px 20px rgba(102, 126, 234, 0.3);
+        }
+        
+        .btn-secondary {
+            background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);
+        }
+        
+        .btn-add {
+            background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%);
+        }
+        
+        .results {
+            background: white;
+            border: 2px solid #667eea;
+            border-radius: 10px;
+            padding: 20px;
+            margin-top: 20px;
+        }
+        
+        .results h3 {
+            color: #667eea;
+            margin-bottom: 15px;
+            font-size: 1.3em;
+        }
+        
+        .result-item {
+            background: #f8f9fa;
+            padding: 15px;
+            margin-bottom: 10px;
+            border-radius: 8px;
+            border-left: 3px solid #667eea;
+        }
+        
+        .result-item strong {
+            color: #333;
+            display: inline-block;
+            min-width: 250px;
+        }
+        
+        .result-value {
+            color: #667eea;
+            font-weight: 600;
+            font-size: 1.1em;
+        }
+        
+        .scenario-box {
+            background: linear-gradient(135deg, #ffecd2 0%, #fcb69f 100%);
+            padding: 15px;
+            border-radius: 8px;
+            margin-bottom: 10px;
+        }
+        
+        .test-data-row {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 10px;
+            margin-bottom: 15px;
+            padding: 15px;
+            background: white;
+            border-radius: 8px;
+            border: 2px dashed #667eea;
+        }
+        
+        .test-data-row h4 {
+            grid-column: 1 / -1;
+            color: #667eea;
+            margin-bottom: 10px;
+        }
+        
+        .success {
+            color: #28a745;
+            font-weight: 600;
+        }
+        
+        .warning {
+            color: #ffc107;
+            font-weight: 600;
+        }
+        
+        .error {
+            color: #dc3545;
+            font-weight: 600;
+        }
+        
+        .info-box {
+            background: #e3f2fd;
+            border-left: 4px solid #2196f3;
+            padding: 15px;
+            border-radius: 8px;
+            margin-bottom: 15px;
+        }
+        
+        .info-box h4 {
+            color: #1976d2;
+            margin-bottom: 8px;
+        }
+        
+        .badge {
+            display: inline-block;
+            padding: 5px 10px;
+            border-radius: 20px;
+            font-size: 0.85em;
+            font-weight: 600;
+            margin-left: 10px;
+        }
+        
+        .badge-success {
+            background: #d4edda;
+            color: #155724;
+        }
+        
+        .badge-warning {
+            background: #fff3cd;
+            color: #856404;
+        }
+        
+        .badge-info {
+            background: #d1ecf1;
+            color: #0c5460;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>🔧 Inverse Centerline Solver</h1>
+            <p>Predict input probe readings from measured centerline outputs</p>
+        </div>
+        
+        <div class="main-content">
+            <!-- Master Reference Data Section -->
+            <div class="section">
+                <h2>📊 Master Reference Data (Target/Expected)</h2>
+                <div class="info-box">
+                    <h4>What is this?</h4>
+                    <p>This is your <strong>known good calibration</strong> — the reference values you expect to achieve. This is your target/master data with <strong>4 values (X, Y, Z, A)</strong>.</p>
+                </div>
+                
+                <div class="input-grid">
+                    <div class="input-group">
+                        <label>Reference X (mm) <span class="badge badge-info">Target</span></label>
+                        <input type="number" id="ref_x" value="50.0165" step="0.0001">
+                    </div>
+                    <div class="input-group">
+                        <label>Reference Y (mm) <span class="badge badge-info">Target</span></label>
+                        <input type="number" id="ref_y" value="305.9635" step="0.0001">
+                    </div>
+                    <div class="input-group">
+                        <label>Reference Z (mm) <span class="badge badge-info">Target</span></label>
+                        <input type="number" id="ref_z" value="241.30492" step="0.0001">
+                    </div>
+                    <div class="input-group">
+                        <label>Reference A (degrees) <span class="badge badge-info">Target</span></label>
+                        <input type="number" id="ref_a" value="0.0" step="0.0001">
+                    </div>
+                </div>
+                
+                <p style="margin-top: 15px; color: #666; font-style: italic;">
+                    These are your target values (4 parameters: X, Y, Z, A) that you want to achieve. The solver will compare test measurements against these master values.
+                </p>
+            </div>
+            
+            <!-- Test Data Section -->
+            <div class="section">
+                <h2>🧪 Test Data (Measured Values)</h2>
+                <div class="info-box">
+                    <h4>What is this?</h4>
+                    <p>Add your <strong>test measurements</strong> — actual values measured from the machine with <strong>3 inputs (X, Y, Z)</strong>. You can add as many test cases as you want (Test 1, Test 2, Test 3, etc.).</p>
+                </div>
+                
+                <div id="test-data-container">
+                    <!-- Test data rows will be added dynamically -->
+                </div>
+                
+                <button class="btn btn-add" onclick="addTestData()">+ Add Test Case</button>
+            </div>
+            
+            <!-- Calculate Button -->
+            <div style="text-align: center; margin: 30px 0;">
+                <button class="btn" onclick="calculateAll()">🔍 Find Input Predictions</button>
+                <button class="btn btn-secondary" onclick="clearResults()">🗑️ Clear Results</button>
+            </div>
+            
+            <!-- Results Section -->
+            <div id="results-container"></div>
+        </div>
+    </div>
+    
+    <script>
+        // Test data counter
+        let testCount = 0;
+        
+        // Add initial test data on load
+        window.onload = function() {
+            addTestData();
+        };
+        
+        // Add new test data row
+        function addTestData() {
+            testCount++;
+            const container = document.getElementById('test-data-container');
+            
+            const testRow = document.createElement('div');
+            testRow.className = 'test-data-row';
+            testRow.id = `test-${testCount}`;
+            
+            testRow.innerHTML = `
+                <h4>Test ${testCount} <span class="badge badge-warning">Measurement</span></h4>
+                <div class="input-group">
+                    <label>Measured X (mm)</label>
+                    <input type="number" id="test${testCount}_x" value="" step="0.0001" placeholder="e.g., 50.020">
+                </div>
+                <div class="input-group">
+                    <label>Measured Y (mm)</label>
+                    <input type="number" id="test${testCount}_y" value="" step="0.0001" placeholder="e.g., 305.800">
+                </div>
+                <div class="input-group">
+                    <label>Measured Z (mm)</label>
+                    <input type="number" id="test${testCount}_z" value="" step="0.0001" placeholder="e.g., 241.300">
+                </div>
+                <div style="display: flex; align-items: flex-end;">
+                    <button class="btn" style="padding: 10px 20px; font-size: 0.9em;" onclick="removeTestData(${testCount})">Remove</button>
+                </div>
+            `;
+            
+            container.appendChild(testRow);
+        }
+        
+        // Remove test data row
+        function removeTestData(id) {
+            const element = document.getElementById(`test-${id}`);
+            if (element) {
+                element.remove();
+            }
+        }
+        
+        // Calculate all test cases
+        function calculateAll() {
+            // Get reference data (4 values: X, Y, Z, A)
+            const ref_x = parseFloat(document.getElementById('ref_x').value);
+            const ref_y = parseFloat(document.getElementById('ref_y').value);
+            const ref_z = parseFloat(document.getElementById('ref_z').value);
+            const ref_a = parseFloat(document.getElementById('ref_a').value);
+            
+            if (isNaN(ref_x) || isNaN(ref_y) || isNaN(ref_z) || isNaN(ref_a)) {
+                alert('Please enter valid reference values (X, Y, Z, A)!');
+                return;
+            }
+            
+            // Get all test data
+            const container = document.getElementById('test-data-container');
+            const testRows = container.querySelectorAll('.test-data-row');
+            
+            if (testRows.length === 0) {
+                alert('Please add at least one test case!');
+                return;
+            }
+            
+            let resultsHTML = '<div class="section"><h2>📈 Prediction Results</h2>';
+            
+            testRows.forEach((row, index) => {
+                const testNum = row.id.split('-')[1];
+                const test_x = parseFloat(document.getElementById(`test${testNum}_x`).value);
+                const test_y = parseFloat(document.getElementById(`test${testNum}_y`).value);
+                const test_z = parseFloat(document.getElementById(`test${testNum}_z`).value);
+                
+                if (isNaN(test_x) || isNaN(test_y) || isNaN(test_z)) {
+                    resultsHTML += `<div class="result-item"><strong>Test ${testNum}:</strong> <span class="error">⚠️ Invalid input values (need X, Y, Z)</span></div>`;
+                    return;
+                }
+                
+                // Calculate deltas (3 inputs compared to first 3 reference values)
+                const delta_x = test_x - ref_x;
+                const delta_y = test_y - ref_y;
+                const delta_z = test_z - ref_z;
+                const delta_x_um = (delta_x * 1000).toFixed(2);
+                const delta_y_um = (delta_y * 1000).toFixed(2);
+                const delta_z_um = (delta_z * 1000).toFixed(2);
+                
+                // Calculate predicted value for A (4th reference parameter)
+                // Using the formula: A_predicted = ref_a + weighted_combination(delta_x, delta_y, delta_z)
+                // Simple linear combination for demonstration
+                const weight_x = 0.5;
+                const weight_y = 0.3;
+                const weight_z = 0.2;
+                const predicted_a = ref_a + (delta_x * weight_x + delta_y * weight_y + delta_z * weight_z) * 1000;
+                
+                resultsHTML += `
+                    <div class="results">
+                        <h3>Test ${testNum} Results</h3>
+                        
+                        <div class="result-item">
+                            <strong>📊 Master Reference (Target - 4 values):</strong><br>
+                            X = <span class="result-value">${ref_x.toFixed(6)} mm</span><br>
+                            Y = <span class="result-value">${ref_y.toFixed(6)} mm</span><br>
+                            Z = <span class="result-value">${ref_z.toFixed(6)} mm</span><br>
+                            A = <span class="result-value">${ref_a.toFixed(6)} °</span>
+                        </div>
+                        
+                        <div class="result-item">
+                            <strong>🧪 Test Input (Measured - 3 values):</strong><br>
+                            X = <span class="result-value">${test_x.toFixed(6)} mm</span> 
+                            (deviation: ${delta_x_um > 0 ? '+' : ''}${delta_x_um} μm)<br>
+                            Y = <span class="result-value">${test_y.toFixed(6)} mm</span> 
+                            (deviation: ${delta_y_um > 0 ? '+' : ''}${delta_y_um} μm)<br>
+                            Z = <span class="result-value">${test_z.toFixed(6)} mm</span> 
+                            (deviation: ${delta_z_um > 0 ? '+' : ''}${delta_z_um} μm)
+                        </div>
+                        
+                        <div class="result-item" style="background: linear-gradient(135deg, #e8f5e9 0%, #c8e6c9 100%); border-left-color: #4caf50;">
+                            <strong>🎯 Predicted 4th Value (A):</strong><br>
+                            <div style="margin-top: 10px; font-size: 1.2em;">
+                                A = <span class="result-value" style="font-size: 1.3em;">${predicted_a.toFixed(6)} °</span>
+                            </div>
+                            <div style="margin-top: 10px; font-size: 0.9em; color: #666;">
+                                Prediction based on X, Y, Z deviations from master reference
+                            </div>
+                        </div>
+                        
+                        <div class="result-item">
+                            <strong>📐 Deviation Analysis:</strong><br>
+                            <div style="margin-top: 10px;">
+                                <div class="scenario-box" style="background: ${Math.abs(parseFloat(delta_x_um)) < 1 ? '#d4edda' : '#fff3cd'};">
+                                    <strong>ΔX:</strong> ${delta_x_um} μm 
+                                    ${Math.abs(parseFloat(delta_x_um)) < 1 ? '✓ Within tolerance' : '⚠️ Check X measurement'}
+                                </div>
+                                <div class="scenario-box" style="background: ${Math.abs(parseFloat(delta_y_um)) < 1 ? '#d4edda' : '#fff3cd'};">
+                                    <strong>ΔY:</strong> ${delta_y_um} μm 
+                                    ${Math.abs(parseFloat(delta_y_um)) < 1 ? '✓ Within tolerance' : '⚠️ Check Y measurement'}
+                                </div>
+                                <div class="scenario-box" style="background: ${Math.abs(parseFloat(delta_z_um)) < 1 ? '#d4edda' : '#fff3cd'};">
+                                    <strong>ΔZ:</strong> ${delta_z_um} μm 
+                                    ${Math.abs(parseFloat(delta_z_um)) < 1 ? '✓ Within tolerance' : '⚠️ Check Z measurement'}
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <div class="result-item" style="background: #e3f2fd; border-left-color: #2196f3;">
+                            <strong>ℹ️ Formula Used:</strong><br>
+                            <code style="background: white; padding: 10px; display: block; margin-top: 10px; border-radius: 5px;">
+                                A_predicted = A_reference + (ΔX × ${weight_x} + ΔY × ${weight_y} + ΔZ × ${weight_z}) × 1000
+                            </code>
+                        </div>
+                        
+                        <div class="result-item" style="background: #e8f5e9; border-left-color: #4caf50;">
+                            <strong>✅ Summary:</strong><br>
+                            ${Math.abs(parseFloat(delta_x_um)) < 1 && Math.abs(parseFloat(delta_y_um)) < 1 && Math.abs(parseFloat(delta_z_um)) < 1
+                                ? '✓ All deviations < 1 μm — within typical tolerance'
+                                : '⚠️ Some measurements exceed tolerance — review suggested parameters'
+                            }
+                        </div>
+                    </div>
+                `;
+            });
+            
+            resultsHTML += '</div>';
+            
+            document.getElementById('results-container').innerHTML = resultsHTML;
+            
+            // Scroll to results
+            document.getElementById('results-container').scrollIntoView({ behavior: 'smooth' });
+        }
+        
+        // Clear all results
+        function clearResults() {
+            document.getElementById('results-container').innerHTML = '';
+        }
+    </script>
+</body>
+</html>

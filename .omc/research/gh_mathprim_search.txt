@@ -1,0 +1,22 @@
+===== circle fit 3d least squares =====
+{
+	"message": "API rate limit exceeded for user ID 226910897. If you reach out to GitHub Support for help, please include the request ID C804:389291:1DF1CA:2228FA:6A628AF3 and timestamp 2026-07-23 21:43:15 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https:\/\/docs.github.com\/en\/site-policy\/github-terms\/github-terms-of-service)",
+	"documentation_url": "https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting",
+	"status": "403"
+}
+gh: API rate limit exceeded for user ID 226910897. If you reach out to GitHub Support for help, please include the request ID C804:389291:1DF1CA:2228FA:6A628AF3 and timestamp 2026-07-23 21:43:15 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service) (HTTP 403)
+
+===== sphere fit least squares center =====
+
+===== axis of rotation from points =====
+20	mhowerton91/history	-	-	<!DOCTYPE html> <!-- Copyright 2016 Google Inc. All Rights Reserved.  Licensed under the Apache License, Versi	https://github.com/mhowerton91/history
+1	SebastianMoldovan/Meta	-	-	The first thing to understand is that we are NOT looking for anything overelaborate or that would be exception	https://github.com/SebastianMoldovan/Meta
+0	jair20i8/Groups	-	-	Groups GROUPS  Examples of groups  Axioms for groups. Examples from geometry: symmetry groups of regular polyg	https://github.com/jair20i8/Groups
+
+===== helical axis screw estimation =====
+
+===== cylinder fit axis least squares =====
+
+===== three point circle center 3d =====
+
+=== DONE math sweep ===
