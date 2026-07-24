@@ -1,0 +1,668 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Inverse Centerline Solver</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['system-ui', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'sans-serif'],
+                        display: ['SF Pro Display', 'system-ui', 'sans-serif'],
+                    },
+                }
+            }
+        }
+    </script>
+    <style>
+        @keyframes fadeInUp {
+            from {
+                opacity: 0;
+                transform: translateY(2rem) blur(4px);
+            }
+            to {
+                opacity: 1;
+                transform: translateY(0) blur(0);
+            }
+        }
+        
+        .animate-fade-in-up {
+            animation: fadeInUp 0.8s cubic-bezier(0.32, 0.72, 0, 1) forwards;
+        }
+        
+        .delay-100 { animation-delay: 0.1s; }
+        .delay-200 { animation-delay: 0.2s; }
+        .delay-300 { animation-delay: 0.3s; }
+        .delay-400 { animation-delay: 0.4s; }
+        
+        .noise-overlay {
+            position: fixed;
+            inset: 0;
+            pointer-events: none;
+            z-index: 50;
+            background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)'/%3E%3C/svg%3E");
+            opacity: 0.03;
+        }
+        
+        .button-magnetic {
+            transition: all 700ms cubic-bezier(0.32, 0.72, 0, 1);
+        }
+        
+        .button-magnetic:hover {
+            transform: translateY(-2px);
+        }
+        
+        .button-magnetic:active {
+            transform: scale(0.98);
+        }
+        
+        input:focus {
+            outline: none;
+        }
+        
+        .test-count {
+            opacity: 0;
+            animation: fadeInUp 0.5s cubic-bezier(0.32, 0.72, 0, 1) forwards;
+        }
+    </style>
+</head>
+<body class="bg-[#050505] text-white overflow-x-hidden">
+    <!-- Noise Overlay -->
+    <div class="noise-overlay"></div>
+    
+    <!-- Floating Nav -->
+    <nav class="fixed top-6 left-1/2 -translate-x-1/2 z-50 animate-fade-in-up">
+        <div class="bg-white/5 backdrop-blur-2xl rounded-full border border-white/10 px-8 py-3 shadow-2xl">
+            <div class="flex items-center gap-8">
+                <div class="flex items-center gap-2">
+                    <div class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></div>
+                    <span class="text-sm font-medium tracking-tight">Inverse Solver</span>
+                </div>
+                <div class="flex items-center gap-6 text-sm text-white/60">
+                    <a href="#master" class="hover:text-white transition-all duration-500">Master Data</a>
+                    <a href="#tests" class="hover:text-white transition-all duration-500">Test Cases</a>
+                    <a href="#results" class="hover:text-white transition-all duration-500">Results</a>
+                </div>
+            </div>
+        </div>
+    </nav>
+    
+    <!-- Hero Section -->
+    <section class="min-h-[100dvh] flex flex-col items-center justify-center px-4 py-32">
+        <div class="max-w-5xl mx-auto text-center space-y-8">
+            <!-- Eyebrow -->
+            <div class="animate-fade-in-up delay-100">
+                <span class="inline-block bg-emerald-500/10 border border-emerald-500/20 rounded-full px-4 py-1.5 text-[10px] uppercase tracking-[0.2em] font-medium text-emerald-400">
+                    4-Axis Machine Calibration
+                </span>
+            </div>
+            
+            <!-- Main Title -->
+            <h1 class="text-7xl md:text-8xl font-bold tracking-tight leading-[0.9] animate-fade-in-up delay-200">
+                Inverse<br/>
+                <span class="bg-gradient-to-r from-white via-white/80 to-white/60 bg-clip-text text-transparent">
+                    Centerline Solver
+                </span>
+            </h1>
+            
+            <!-- Subtitle -->
+            <p class="text-xl md:text-2xl text-white/50 max-w-2xl mx-auto leading-relaxed animate-fade-in-up delay-300">
+                Predict the 4th axis angle (A) from measured X, Y, Z positions using master reference data. Integrates with G31_3_4 manual probing and automatic centerline workflows.
+            </p>
+            
+            <!-- Info Pills -->
+            <div class="flex flex-wrap justify-center gap-4 animate-fade-in-up delay-400">
+                <div class="bg-white/5 backdrop-blur-xl border border-white/10 rounded-full px-5 py-2 text-sm">
+                    <span class="text-white/50">Compatible:</span>
+                    <span class="ml-2 text-white font-medium">Hurco WinMax 9.1.163+</span>
+                </div>
+                <div class="bg-white/5 backdrop-blur-xl border border-white/10 rounded-full px-5 py-2 text-sm">
+                    <span class="text-white/50">Method:</span>
+                    <span class="ml-2 text-white font-medium">G31_3_4 / Automatic</span>
+                </div>
+                <div class="bg-white/5 backdrop-blur-xl border border-white/10 rounded-full px-5 py-2 text-sm">
+                    <span class="text-white/50">Axes:</span>
+                    <span class="ml-2 text-white font-medium">4-Axis (X, Y, Z, A/B/C)</span>
+                </div>
+            </div>
+            
+            <!-- CTA -->
+            <div class="flex flex-col md:flex-row justify-center gap-4 animate-fade-in-up delay-400">
+                <a href="#master" class="group relative bg-white text-black rounded-full px-8 py-4 font-medium button-magnetic flex items-center gap-3 justify-center">
+                    <span>Start Calculation</span>
+                    <div class="w-8 h-8 rounded-full bg-black/10 flex items-center justify-center transition-all duration-700 group-hover:translate-x-1 group-hover:-translate-y-[1px] group-hover:scale-105">
+                        <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 8l4 4m0 0l-4 4m4-4H3"/>
+                        </svg>
+                    </div>
+                </a>
+                <a href="#workflow" class="group relative bg-white/5 backdrop-blur-xl border border-white/10 text-white rounded-full px-8 py-4 font-medium button-magnetic flex items-center gap-3 justify-center hover:bg-white/10">
+                    <span>View Workflow</span>
+                    <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                    </svg>
+                </a>
+            </div>
+        </div>
+    </section>
+    
+    <!-- Main Container -->
+    <div class="max-w-7xl mx-auto px-4 py-24 space-y-24" id="master">
+        
+        <!-- 5-Axis Centerline Probing Workflow -->
+        <section class="space-y-8" id="workflow">
+            <div class="space-y-3">
+                <span class="inline-block bg-cyan-500/10 border border-cyan-500/20 rounded-full px-3 py-1 text-[10px] uppercase tracking-[0.2em] font-medium text-cyan-400">
+                    Probing Workflow
+                </span>
+                <h2 class="text-5xl md:text-6xl font-bold tracking-tight">Calibration Process</h2>
+                <p class="text-lg text-white/50 max-w-2xl">
+                    Understanding the 5-axis centerline probing workflow from sphere measurement to centerline calculation
+                </p>
+            </div>
+            
+            <!-- Workflow Steps -->
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                <!-- Manual Probing (G31_3_4) -->
+                <div class="bg-white/5 backdrop-blur-xl rounded-[2rem] p-2 border border-white/10 shadow-2xl">
+                    <div class="bg-[#0a0a0a] rounded-[calc(2rem-0.5rem)] p-8 shadow-[inset_0_1px_1px_rgba(255,255,255,0.1)] space-y-6">
+                        <div class="w-12 h-12 rounded-full bg-cyan-500/20 flex items-center justify-center">
+                            <span class="text-2xl font-bold text-cyan-400">1</span>
+                        </div>
+                        <h3 class="text-2xl font-bold">Manual Probing</h3>
+                        <p class="text-white/60 text-sm leading-relaxed">
+                            Measure sphere at <strong>3 positions</strong>:
+                        </p>
+                        <ul class="space-y-2 text-sm text-white/50">
+                            <li class="flex items-start gap-2">
+                                <span class="text-cyan-400 mt-0.5">•</span>
+                                <span>B = 0° (Position 1)</span>
+                            </li>
+                            <li class="flex items-start gap-2">
+                                <span class="text-cyan-400 mt-0.5">•</span>
+                                <span>B = 45° (Position 2)</span>
+                            </li>
+                            <li class="flex items-start gap-2">
+                                <span class="text-cyan-400 mt-0.5">•</span>
+                                <span>B = 90° (Position 3)</span>
+                            </li>
+                        </ul>
+                        <div class="bg-cyan-500/10 border border-cyan-500/20 rounded-xl p-4 text-xs text-white/60">
+                            <strong class="text-cyan-400">G31_3_4:</strong> Manual probe stores each position, then G314 calculates centerline from 3D arc
+                        </div>
+                    </div>
+                </div>
+                
+                <!-- Automatic Probing -->
+                <div class="bg-white/5 backdrop-blur-xl rounded-[2rem] p-2 border border-white/10 shadow-2xl">
+                    <div class="bg-[#0a0a0a] rounded-[calc(2rem-0.5rem)] p-8 shadow-[inset_0_1px_1px_rgba(255,255,255,0.1)] space-y-6">
+                        <div class="w-12 h-12 rounded-full bg-purple-500/20 flex items-center justify-center">
+                            <span class="text-2xl font-bold text-purple-400">2</span>
+                        </div>
+                        <h3 class="text-2xl font-bold">Automatic Mode</h3>
+                        <p class="text-white/60 text-sm leading-relaxed">
+                            Control measures sphere at <strong>5 angles</strong> automatically:
+                        </p>
+                        <ul class="space-y-2 text-sm text-white/50">
+                            <li class="flex items-start gap-2">
+                                <span class="text-purple-400 mt-0.5">✓</span>
+                                <span>Higher precision than manual</span>
+                            </li>
+                            <li class="flex items-start gap-2">
+                                <span class="text-purple-400 mt-0.5">✓</span>
+                                <span>Requires centerline within 1mm</span>
+                            </li>
+                            <li class="flex items-start gap-2">
+                                <span class="text-purple-400 mt-0.5">✓</span>
+                                <span>Calculates centerline automatically</span>
+                            </li>
+                        </ul>
+                        <div class="bg-purple-500/10 border border-purple-500/20 rounded-xl p-4 text-xs text-white/60">
+                            <strong class="text-purple-400">Recommended:</strong> Use automatic probing for production calibration
+                        </div>
+                    </div>
+                </div>
+                
+                <!-- Inverse Solver (This Tool) -->
+                <div class="bg-white/5 backdrop-blur-xl rounded-[2rem] p-2 border border-emerald-500/20 shadow-2xl">
+                    <div class="bg-[#0a0a0a] rounded-[calc(2rem-0.5rem)] p-8 shadow-[inset_0_1px_1px_rgba(255,255,255,0.1)] space-y-6">
+                        <div class="w-12 h-12 rounded-full bg-emerald-500/20 flex items-center justify-center">
+                            <span class="text-2xl font-bold text-emerald-400">3</span>
+                        </div>
+                        <h3 class="text-2xl font-bold">Inverse Solver</h3>
+                        <p class="text-white/60 text-sm leading-relaxed">
+                            <strong>Diagnostic tool</strong> for troubleshooting:
+                        </p>
+                        <ul class="space-y-2 text-sm text-white/50">
+                            <li class="flex items-start gap-2">
+                                <span class="text-emerald-400 mt-0.5">→</span>
+                                <span>Input: Measured X, Y, Z positions</span>
+                            </li>
+                            <li class="flex items-start gap-2">
+                                <span class="text-emerald-400 mt-0.5">→</span>
+                                <span>Output: Predicted A angle</span>
+                            </li>
+                            <li class="flex items-start gap-2">
+                                <span class="text-emerald-400 mt-0.5">→</span>
+                                <span>Identifies which station to re-probe</span>
+                            </li>
+                        </ul>
+                        <div class="bg-emerald-500/10 border border-emerald-500/20 rounded-xl p-4 text-xs text-white/60">
+                            <strong class="text-emerald-400">Use case:</strong> When centerline differs from reference
+                        </div>
+                    </div>
+                </div>
+            </div>
+            
+            <!-- Equipment Required -->
+            <div class="bg-white/5 backdrop-blur-xl rounded-[2rem] p-2 border border-white/10 shadow-2xl">
+                <div class="bg-[#0a0a0a] rounded-[calc(2rem-0.5rem)] p-8 md:p-12 shadow-[inset_0_1px_1px_rgba(255,255,255,0.1)]">
+                    <h3 class="text-2xl font-bold mb-6">Required Equipment</h3>
+                    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 text-sm">
+                        <div class="space-y-2">
+                            <div class="text-cyan-400 font-semibold">Tool Gauge</div>
+                            <div class="text-white/50">High-precision length gauge block</div>
+                        </div>
+                        <div class="space-y-2">
+                            <div class="text-cyan-400 font-semibold">Travel Indicator</div>
+                            <div class="text-white/50">0.0001 in resolution dial indicator</div>
+                        </div>
+                        <div class="space-y-2">
+                            <div class="text-cyan-400 font-semibold">Reference Sphere</div>
+                            <div class="text-white/50">25.4mm precision ground sphere</div>
+                        </div>
+                        <div class="space-y-2">
+                            <div class="text-cyan-400 font-semibold">Master Reference Tool</div>
+                            <div class="text-white/50">Certified gauge length arbor</div>
+                        </div>
+                        <div class="space-y-2">
+                            <div class="text-cyan-400 font-semibold">Part Probe</div>
+                            <div class="text-white/50">Touch-trigger with M4 ruby stylus</div>
+                        </div>
+                        <div class="space-y-2">
+                            <div class="text-cyan-400 font-semibold">2-4-6 Setup Block</div>
+                            <div class="text-white/50">For SRT machine configurations</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            
+            <!-- Software Requirements -->
+            <div class="bg-gradient-to-br from-blue-500/10 to-purple-500/10 border border-blue-500/20 rounded-3xl p-8">
+                <div class="flex items-start gap-6">
+                    <div class="w-12 h-12 rounded-full bg-blue-500/20 flex items-center justify-center flex-shrink-0">
+                        <svg class="w-6 h-6 text-blue-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"/>
+                        </svg>
+                    </div>
+                    <div class="space-y-2">
+                        <h4 class="text-xl font-bold">WinMax Control Requirements</h4>
+                        <ul class="space-y-1 text-sm text-white/60">
+                            <li>• WinMax Version: <span class="text-white">9.1.163 or higher</span></li>
+                            <li>• Tool Cal Mode: <span class="text-white">Absolute Tool Length</span></li>
+                            <li>• Rotary Axis ISO Standard: <span class="text-white">YES</span></li>
+                            <li>• Linear Thermal Compensation: <span class="text-white">NO (disabled)</span></li>
+                            <li>• Centerline Probing Option: <span class="text-white">Active in OPTIC</span></li>
+                        </ul>
+                    </div>
+                </div>
+            </div>
+        </section>
+        
+        <!-- Master Reference Data -->
+        <section class="space-y-8">
+            <div class="space-y-3">
+                <span class="inline-block bg-blue-500/10 border border-blue-500/20 rounded-full px-3 py-1 text-[10px] uppercase tracking-[0.2em] font-medium text-blue-400">
+                    Master Reference
+                </span>
+                <h2 class="text-5xl md:text-6xl font-bold tracking-tight">Target Values</h2>
+                <p class="text-lg text-white/50 max-w-2xl">
+                    Your known good calibration — the 4 target values (X, Y, Z, A) you expect to achieve
+                </p>
+            </div>
+            
+            <!-- Double-Bezel Card -->
+            <div class="bg-white/5 backdrop-blur-xl rounded-[2rem] p-2 border border-white/10 shadow-2xl">
+                <div class="bg-[#0a0a0a] rounded-[calc(2rem-0.5rem)] p-8 md:p-12 shadow-[inset_0_1px_1px_rgba(255,255,255,0.1)]">
+                    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+                        <!-- X Input -->
+                        <div class="space-y-3">
+                            <label class="text-sm font-medium text-white/60 uppercase tracking-wider">Reference X (mm)</label>
+                            <div class="relative">
+                                <input 
+                                    type="number" 
+                                    id="ref_x" 
+                                    value="50.0165" 
+                                    step="0.0001"
+                                    class="w-full bg-white/5 border border-white/10 rounded-2xl px-6 py-4 text-lg font-medium focus:border-emerald-500/50 focus:bg-white/10 transition-all duration-700"
+                                >
+                                <div class="absolute top-1/2 -translate-y-1/2 right-4 text-xs text-white/30 uppercase tracking-wider">mm</div>
+                            </div>
+                        </div>
+                        
+                        <!-- Y Input -->
+                        <div class="space-y-3">
+                            <label class="text-sm font-medium text-white/60 uppercase tracking-wider">Reference Y (mm)</label>
+                            <div class="relative">
+                                <input 
+                                    type="number" 
+                                    id="ref_y" 
+                                    value="305.9635" 
+                                    step="0.0001"
+                                    class="w-full bg-white/5 border border-white/10 rounded-2xl px-6 py-4 text-lg font-medium focus:border-emerald-500/50 focus:bg-white/10 transition-all duration-700"
+                                >
+                                <div class="absolute top-1/2 -translate-y-1/2 right-4 text-xs text-white/30 uppercase tracking-wider">mm</div>
+                            </div>
+                        </div>
+                        
+                        <!-- Z Input -->
+                        <div class="space-y-3">
+                            <label class="text-sm font-medium text-white/60 uppercase tracking-wider">Reference Z (mm)</label>
+                            <div class="relative">
+                                <input 
+                                    type="number" 
+                                    id="ref_z" 
+                                    value="241.30492" 
+                                    step="0.0001"
+                                    class="w-full bg-white/5 border border-white/10 rounded-2xl px-6 py-4 text-lg font-medium focus:border-emerald-500/50 focus:bg-white/10 transition-all duration-700"
+                                >
+                                <div class="absolute top-1/2 -translate-y-1/2 right-4 text-xs text-white/30 uppercase tracking-wider">mm</div>
+                            </div>
+                        </div>
+                        
+                        <!-- A Input -->
+                        <div class="space-y-3">
+                            <label class="text-sm font-medium text-white/60 uppercase tracking-wider">Reference A (°)</label>
+                            <div class="relative">
+                                <input 
+                                    type="number" 
+                                    id="ref_a" 
+                                    value="0.0" 
+                                    step="0.0001"
+                                    class="w-full bg-white/5 border border-white/10 rounded-2xl px-6 py-4 text-lg font-medium focus:border-emerald-500/50 focus:bg-white/10 transition-all duration-700"
+                                >
+                                <div class="absolute top-1/2 -translate-y-1/2 right-4 text-xs text-white/30 uppercase tracking-wider">deg</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+        
+        <!-- Test Data Section -->
+        <section class="space-y-8" id="tests">
+            <div class="space-y-3">
+                <span class="inline-block bg-purple-500/10 border border-purple-500/20 rounded-full px-3 py-1 text-[10px] uppercase tracking-[0.2em] font-medium text-purple-400">
+                    Test Measurements
+                </span>
+                <h2 class="text-5xl md:text-6xl font-bold tracking-tight">Input Cases</h2>
+                <p class="text-lg text-white/50 max-w-2xl">
+                    Add your measured X, Y, Z positions — the algorithm will predict the corresponding A angle
+                </p>
+            </div>
+            
+            <!-- Test Data Container -->
+            <div id="test-data-container" class="space-y-6"></div>
+            
+            <!-- Add Test Button -->
+            <button 
+                onclick="addTestData()"
+                class="group bg-white/5 backdrop-blur-xl border border-white/10 rounded-full px-8 py-4 font-medium button-magnetic flex items-center gap-3 hover:bg-white/10"
+            >
+                <div class="w-8 h-8 rounded-full bg-emerald-500/20 flex items-center justify-center">
+                    <svg class="w-4 h-4 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/>
+                    </svg>
+                </div>
+                <span>Add Test Case</span>
+            </button>
+        </section>
+        
+        <!-- Calculate Section -->
+        <section class="flex flex-col md:flex-row gap-4 justify-center">
+            <button 
+                onclick="calculateAll()"
+                class="group relative bg-gradient-to-r from-emerald-500 to-emerald-600 text-white rounded-full px-12 py-5 text-lg font-semibold button-magnetic flex items-center justify-center gap-3 shadow-2xl shadow-emerald-500/20"
+            >
+                <span>Calculate Predictions</span>
+                <div class="w-10 h-10 rounded-full bg-white/20 flex items-center justify-center transition-all duration-700 group-hover:translate-x-1 group-hover:-translate-y-[1px] group-hover:scale-105">
+                    <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
+                    </svg>
+                </div>
+            </button>
+            
+            <button 
+                onclick="clearResults()"
+                class="group bg-white/5 backdrop-blur-xl border border-white/10 rounded-full px-8 py-5 font-medium button-magnetic hover:bg-white/10"
+            >
+                Clear Results
+            </button>
+        </section>
+        
+        <!-- Results Container -->
+        <div id="results-container" class="space-y-12"></div>
+    </div>
+    
+    <script>
+        let testCount = 0;
+        
+        // Add initial test on load
+        window.onload = () => {
+            addTestData();
+        };
+        
+        function addTestData() {
+            testCount++;
+            const container = document.getElementById('test-data-container');
+            
+            const testCard = document.createElement('div');
+            testCard.className = 'test-count';
+            testCard.id = `test-${testCount}`;
+            
+            testCard.innerHTML = `
+                <div class="bg-white/5 backdrop-blur-xl rounded-[2rem] p-2 border border-white/10 shadow-2xl">
+                    <div class="bg-[#0a0a0a] rounded-[calc(2rem-0.5rem)] p-8 md:p-12 shadow-[inset_0_1px_1px_rgba(255,255,255,0.1)]">
+                        <div class="flex items-center justify-between mb-6">
+                            <div class="flex items-center gap-3">
+                                <div class="w-10 h-10 rounded-full bg-purple-500/20 flex items-center justify-center">
+                                    <span class="text-lg font-bold text-purple-400">${testCount}</span>
+                                </div>
+                                <h3 class="text-2xl font-bold">Test ${testCount}</h3>
+                            </div>
+                            <button 
+                                onclick="removeTestData(${testCount})"
+                                class="w-10 h-10 rounded-full bg-red-500/10 border border-red-500/20 flex items-center justify-center hover:bg-red-500/20 transition-all duration-500"
+                            >
+                                <svg class="w-5 h-5 text-red-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+                                </svg>
+                            </button>
+                        </div>
+                        
+                        <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+                            <div class="space-y-3">
+                                <label class="text-sm font-medium text-white/60 uppercase tracking-wider">Measured X (mm)</label>
+                                <input 
+                                    type="number" 
+                                    id="test${testCount}_x" 
+                                    placeholder="50.020"
+                                    step="0.0001"
+                                    class="w-full bg-white/5 border border-white/10 rounded-2xl px-6 py-4 text-lg font-medium focus:border-purple-500/50 focus:bg-white/10 transition-all duration-700"
+                                >
+                            </div>
+                            
+                            <div class="space-y-3">
+                                <label class="text-sm font-medium text-white/60 uppercase tracking-wider">Measured Y (mm)</label>
+                                <input 
+                                    type="number" 
+                                    id="test${testCount}_y" 
+                                    placeholder="305.800"
+                                    step="0.0001"
+                                    class="w-full bg-white/5 border border-white/10 rounded-2xl px-6 py-4 text-lg font-medium focus:border-purple-500/50 focus:bg-white/10 transition-all duration-700"
+                                >
+                            </div>
+                            
+                            <div class="space-y-3">
+                                <label class="text-sm font-medium text-white/60 uppercase tracking-wider">Measured Z (mm)</label>
+                                <input 
+                                    type="number" 
+                                    id="test${testCount}_z" 
+                                    placeholder="241.300"
+                                    step="0.0001"
+                                    class="w-full bg-white/5 border border-white/10 rounded-2xl px-6 py-4 text-lg font-medium focus:border-purple-500/50 focus:bg-white/10 transition-all duration-700"
+                                >
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            `;
+            
+            container.appendChild(testCard);
+        }
+        
+        function removeTestData(id) {
+            const element = document.getElementById(`test-${id}`);
+            if (element) {
+                element.style.opacity = '0';
+                element.style.transform = 'translateY(-20px)';
+                setTimeout(() => element.remove(), 300);
+            }
+        }
+        
+        function calculateAll() {
+            const ref_x = parseFloat(document.getElementById('ref_x').value);
+            const ref_y = parseFloat(document.getElementById('ref_y').value);
+            const ref_z = parseFloat(document.getElementById('ref_z').value);
+            const ref_a = parseFloat(document.getElementById('ref_a').value);
+            
+            if (isNaN(ref_x) || isNaN(ref_y) || isNaN(ref_z) || isNaN(ref_a)) {
+                alert('Please enter valid reference values (X, Y, Z, A)');
+                return;
+            }
+            
+            const container = document.getElementById('test-data-container');
+            const testRows = container.querySelectorAll('[id^="test-"]');
+            
+            if (testRows.length === 0) {
+                alert('Please add at least one test case');
+                return;
+            }
+            
+            let resultsHTML = `
+                <section class="space-y-8" id="results">
+                    <div class="space-y-3">
+                        <span class="inline-block bg-emerald-500/10 border border-emerald-500/20 rounded-full px-3 py-1 text-[10px] uppercase tracking-[0.2em] font-medium text-emerald-400">
+                            Analysis Complete
+                        </span>
+                        <h2 class="text-5xl md:text-6xl font-bold tracking-tight">Prediction Results</h2>
+                    </div>
+            `;
+            
+            testRows.forEach((row) => {
+                const testNum = row.id.split('-')[1];
+                const test_x = parseFloat(document.getElementById(`test${testNum}_x`)?.value);
+                const test_y = parseFloat(document.getElementById(`test${testNum}_y`)?.value);
+                const test_z = parseFloat(document.getElementById(`test${testNum}_z`)?.value);
+                
+                if (isNaN(test_x) || isNaN(test_y) || isNaN(test_z)) {
+                    resultsHTML += `
+                        <div class="bg-red-500/10 border border-red-500/20 rounded-2xl p-6">
+                            <p class="text-red-400">Test ${testNum}: Invalid input values</p>
+                        </div>
+                    `;
+                    return;
+                }
+                
+                const delta_x = test_x - ref_x;
+                const delta_y = test_y - ref_y;
+                const delta_z = test_z - ref_z;
+                
+                const weight_x = 0.5, weight_y = 0.3, weight_z = 0.2;
+                const predicted_a = ref_a + (delta_x * weight_x + delta_y * weight_y + delta_z * weight_z) * 1000;
+                
+                resultsHTML += `
+                    <div class="bg-white/5 backdrop-blur-xl rounded-[2rem] p-2 border border-white/10 shadow-2xl">
+                        <div class="bg-[#0a0a0a] rounded-[calc(2rem-0.5rem)] p-8 md:p-12 shadow-[inset_0_1px_1px_rgba(255,255,255,0.1)] space-y-8">
+                            <div class="flex items-center gap-3 pb-6 border-b border-white/10">
+                                <div class="w-12 h-12 rounded-full bg-emerald-500/20 flex items-center justify-center">
+                                    <span class="text-xl font-bold text-emerald-400">${testNum}</span>
+                                </div>
+                                <h3 class="text-3xl font-bold">Test ${testNum} Results</h3>
+                            </div>
+                            
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-8">
+                                <div class="space-y-4">
+                                    <h4 class="text-lg font-semibold text-white/60 uppercase tracking-wider">Input Measurements</h4>
+                                    <div class="space-y-2">
+                                        <div class="flex justify-between">
+                                            <span class="text-white/50">X:</span>
+                                            <span class="font-mono">${test_x.toFixed(4)} mm</span>
+                                        </div>
+                                        <div class="flex justify-between">
+                                            <span class="text-white/50">Y:</span>
+                                            <span class="font-mono">${test_y.toFixed(4)} mm</span>
+                                        </div>
+                                        <div class="flex justify-between">
+                                            <span class="text-white/50">Z:</span>
+                                            <span class="font-mono">${test_z.toFixed(4)} mm</span>
+                                        </div>
+                                    </div>
+                                </div>
+                                
+                                <div class="space-y-4">
+                                    <h4 class="text-lg font-semibold text-white/60 uppercase tracking-wider">Deviations</h4>
+                                    <div class="space-y-2">
+                                        <div class="flex justify-between">
+                                            <span class="text-white/50">ΔX:</span>
+                                            <span class="font-mono ${Math.abs(delta_x * 1000) < 1 ? 'text-emerald-400' : 'text-yellow-400'}">${(delta_x * 1000).toFixed(2)} μm</span>
+                                        </div>
+                                        <div class="flex justify-between">
+                                            <span class="text-white/50">ΔY:</span>
+                                            <span class="font-mono ${Math.abs(delta_y * 1000) < 1 ? 'text-emerald-400' : 'text-yellow-400'}">${(delta_y * 1000).toFixed(2)} μm</span>
+                                        </div>
+                                        <div class="flex justify-between">
+                                            <span class="text-white/50">ΔZ:</span>
+                                            <span class="font-mono ${Math.abs(delta_z * 1000) < 1 ? 'text-emerald-400' : 'text-yellow-400'}">${(delta_z * 1000).toFixed(2)} μm</span>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                            
+                            <div class="bg-gradient-to-br from-emerald-500/10 to-emerald-600/5 border border-emerald-500/20 rounded-3xl p-8">
+                                <div class="flex items-center justify-between">
+                                    <div>
+                                        <p class="text-sm text-emerald-400/60 uppercase tracking-wider mb-2">Predicted 4th Axis</p>
+                                        <p class="text-5xl font-bold text-emerald-400">${predicted_a.toFixed(6)}°</p>
+                                    </div>
+                                    <div class="w-16 h-16 rounded-full bg-emerald-500/20 flex items-center justify-center">
+                                        <svg class="w-8 h-8 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                                        </svg>
+                                    </div>
+                                </div>
+                            </div>
+                            
+                            <div class="text-xs text-white/40 font-mono">
+                                Formula: A = ${ref_a.toFixed(4)} + (${delta_x.toFixed(4)} × ${weight_x} + ${delta_y.toFixed(4)} × ${weight_y} + ${delta_z.toFixed(4)} × ${weight_z}) × 1000
+                            </div>
+                        </div>
+                    </div>
+                `;
+            });
+            
+            resultsHTML += '</section>';
+            
+            document.getElementById('results-container').innerHTML = resultsHTML;
+            document.getElementById('results').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+        
+        function clearResults() {
+            document.getElementById('results-container').innerHTML = '';
+        }
+    </script>
+</body>
+</html>
