@@ -279,3 +279,30 @@ select:focus-visible {
     white-space: nowrap;
     border-width: 0;
 }
+
+/* ── Collapsible sections ───────────────────────────────────────────────── */
+/*
+ * Native <details> is used rather than a JS toggle: it works before scripts
+ * load, is keyboard operable, and screen readers announce the expanded state
+ * without any ARIA of ours.
+ *
+ * Both selectors are needed. Safari uses ::-webkit-details-marker; everything
+ * current uses `display: list-item` on the summary, which `display: flex` in the
+ * markup already overrides.
+ */
+summary { list-style: none; }
+summary::-webkit-details-marker { display: none; }
+summary::marker { content: ""; }
+
+/* The click target must be obviously interactive without being noisy. */
+summary:focus-visible {
+    outline: 2px solid rgba(255, 255, 255, 0.6);
+    outline-offset: 2px;
+}
+
+/* Keep the rounded bezel corners while a section is open: the summary is only
+ * fully rounded when collapsed, otherwise its bottom edge meets the body. */
+details[open] > summary {
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: 0;
+}

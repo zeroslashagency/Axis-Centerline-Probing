@@ -185,7 +185,9 @@ async function main() {
     check('near-black ground applied', styling.background === 'rgb(5, 5, 5)', styling.background);
     check('bezel cards have the 2rem radius', styling.bezelRadius === '32px', styling.bezelRadius);
     check('glass blur applied', /blur/.test(styling.bezelBlur || ''), styling.bezelBlur);
-    check('hero headline has real height', styling.heroHeight > 80, String(styling.heroHeight));
+    // The headline must render, but the compact header deliberately keeps it small:
+    // a single line of text-3xl/md:text-5xl, not the old full-viewport hero.
+    check('headline renders and stays compact', styling.heroHeight > 24 && styling.heroHeight < 90, String(styling.heroHeight));
     check('every section card rendered', styling.cardCount >= 4, String(styling.cardCount));
 
     console.log('\nEntry table renders five rows of eight fields');
@@ -221,6 +223,58 @@ async function main() {
         table.headers.some(h => /^R/.test(h)) && ['A1','A2','B1','B2'].every(
             n => table.headers.some(h => h.startsWith(n))),
         table.headers.join(' | '));
+
+    console.log('\nThe page is compact: the table is reachable without scrolling');
+    // The whole point of the collapsed layout. A full-viewport hero pushed the
+    // data entry table below the fold and cost a scroll on every visit.
+    const density = await cdp.evaluate(`(() => {
+        const table = document.getElementById('entry-table').getBoundingClientRect();
+        return {
+            pageHeight: Math.round(document.documentElement.scrollHeight),
+            viewport: window.innerHeight,
+            screens: document.documentElement.scrollHeight / window.innerHeight,
+            tableTop: Math.round(table.top + window.scrollY),
+            tableInView: table.top < window.innerHeight,
+            collapsed: document.querySelectorAll('details:not([open])').length,
+            rowsVisible: [...document.querySelectorAll('#entry-tbody tr[data-row-id]')]
+                .filter(r => r.getBoundingClientRect().top < window.innerHeight).length,
+        };
+    })()`);
+    check('entry table is above the fold', density.tableInView === true,
+        `table starts at ${density.tableTop}px`);
+    check('all five rows are reachable without scrolling', density.rowsVisible === 5,
+        `${density.rowsVisible} of 5 in view`);
+    check('page is under three viewports tall', density.screens < 3,
+        `${density.screens.toFixed(2)} screens`);
+    check('reference and run sections start collapsed', density.collapsed === 2,
+        String(density.collapsed));
+
+    console.log('\nCollapsed sections expand and collapse');
+    const toggle = await cdp.evaluate(`(async () => {
+        const details = document.getElementById('procedure-details');
+        const summary = details.querySelector('summary');
+        const closedHeight = details.getBoundingClientRect().height;
+        summary.click();
+        await new Promise(r => setTimeout(r, 250));
+        const openHeight = details.getBoundingClientRect().height;
+        const openLabel = details.open;
+        summary.click();
+        await new Promise(r => setTimeout(r, 250));
+        return {
+            closedHeight: Math.round(closedHeight),
+            openHeight: Math.round(openHeight),
+            openedOnClick: openLabel,
+            closedAgain: !details.open,
+            summaryHasNoMarker: getComputedStyle(summary).listStyleType === 'none',
+        };
+    })()`);
+    check('collapsed summary is a single compact line', toggle.closedHeight < 90,
+        `${toggle.closedHeight}px`);
+    check('clicking the summary expands it', toggle.openedOnClick === true);
+    check('expanding reveals real content', toggle.openHeight > toggle.closedHeight * 3,
+        `${toggle.closedHeight}px -> ${toggle.openHeight}px`);
+    check('clicking again collapses it', toggle.closedAgain === true);
+    check('default disclosure triangle is suppressed', toggle.summaryHasNoMarker === true);
 
     console.log('\nLayout is sane');
     const layout = await cdp.evaluate(`(() => {

@@ -23,69 +23,44 @@
         <span class="text-sm font-medium tracking-tight">Calibrator</span>
       </div>
       <div class="flex items-center gap-4 md:gap-5 text-xs md:text-sm text-white/60">
-        <a href="#run" class="hover:text-white transition-all duration-500">Run</a>
-        <a href="#entry" class="hover:text-white transition-all duration-500 whitespace-nowrap">Test case</a>
+        <a href="#entry" class="hover:text-white transition-all duration-500 whitespace-nowrap">Test cases</a>
+        <a href="#estimate-section" class="hover:text-white transition-all duration-500">Result</a>
         <a href="#history" class="hover:text-white transition-all duration-500">History</a>
+        <a href="#procedure" class="hover:text-white transition-all duration-500 hidden sm:inline">Reference</a>
       </div>
     </div>
   </div>
 </nav>
 
-<!-- ── hero ─────────────────────────────────────────────────────────────── -->
-<section class="min-h-[85dvh] flex flex-col items-center justify-center px-4 py-32">
-  <div class="max-w-5xl mx-auto text-center space-y-8">
-    <div class="animate-fade-in-up delay-100">
+<!-- ── header ───────────────────────────────────────────────────────────── -->
+<!--
+  Compact on purpose. The data table is the tool; a full-viewport hero pushed it
+  below the fold and cost the operator a scroll on every visit.
+-->
+<header class="max-w-6xl mx-auto px-4 pt-28 pb-6">
+  <div class="flex items-end justify-between gap-6 flex-wrap animate-fade-in-up">
+    <div>
       <span class="badge bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">
         Hurco 4th Axis &middot; Rotary Centerline
       </span>
-    </div>
-
-    <h1 class="text-6xl md:text-8xl font-bold tracking-tight leading-[0.9] animate-fade-in-up delay-200">
-      Rotary<br/>
-      <span class="bg-gradient-to-r from-white via-white/80 to-white/60 bg-clip-text text-transparent">
+      <h1 class="text-3xl md:text-5xl font-bold tracking-tight mt-3 leading-[1.05]">
         Centerline Calibrator
-      </span>
-    </h1>
-
-    <p class="text-xl md:text-2xl text-white/50 max-w-3xl mx-auto leading-relaxed animate-fade-in-up delay-300">
-      Set machine position and tool input. Probe at four rotary positions. 
-      System calculates corrections to bring all readings to zero.
-    </p>
-
-    <div class="flex flex-wrap justify-center gap-3 animate-fade-in-up delay-400">
-      <div class="bg-white/5 backdrop-blur-xl border border-white/10 rounded-full px-5 py-2 text-sm">
-        <span class="text-white/50">Machine Position:</span>
-        <span class="ml-2 text-white font-medium mono">X Y Z</span>
-      </div>
-      <div class="bg-white/5 backdrop-blur-xl border border-white/10 rounded-full px-5 py-2 text-sm">
-        <span class="text-white/50">Tool Input:</span>
-        <span class="ml-2 text-white font-medium mono">R</span>
-      </div>
-      <div class="bg-white/5 backdrop-blur-xl border border-white/10 rounded-full px-5 py-2 text-sm">
-        <span class="text-white/50">Tool Output:</span>
-        <span class="ml-2 text-white font-medium mono">A1, A2, B1, B2</span>
-      </div>
-      <div class="bg-white/5 backdrop-blur-xl border border-white/10 rounded-full px-5 py-2 text-sm">
-        <span class="text-white/50">Result:</span>
-        <span class="ml-2 text-emerald-400 font-medium mono">ΔTZ, ΔAY, ΔAZ</span>
-      </div>
-      <div class="bg-white/5 backdrop-blur-xl border border-white/10 rounded-full px-5 py-2 text-sm">
-        <span class="text-white/50">Test cases:</span>
-        <span class="ml-2 text-emerald-400 font-medium">unlimited</span>
-      </div>
+      </h1>
+      <p class="text-white/50 mt-2 text-sm md:text-base max-w-2xl leading-relaxed">
+        Enter five or more probing rounds. The master data (TZ, AY, AZ) is fitted
+        from all of them at once, with error bars.
+      </p>
     </div>
 
-    <div class="flex flex-col md:flex-row justify-center gap-4 animate-fade-in-up delay-400 pt-4">
-      <a href="#run" class="group bg-white text-black rounded-full px-8 py-4 font-medium button-magnetic flex items-center gap-3 justify-center">
-        <span>Start a calibration run</span>
-        <span class="w-8 h-8 rounded-full bg-black/10 flex items-center justify-center transition-all duration-700 group-hover:translate-x-1">&rarr;</span>
-      </a>
-      <a href="#procedure" class="bg-white/5 border border-white/10 rounded-full px-8 py-4 font-medium button-magnetic text-white/70 hover:text-white text-center">
-        What do I measure?
-      </a>
-    </div>
+    <a href="#entry"
+       class="group bg-white text-black rounded-full px-6 py-3 text-sm font-medium
+              button-magnetic flex items-center gap-2.5 shrink-0">
+      <span>Enter test cases</span>
+      <span class="w-6 h-6 rounded-full bg-black/10 flex items-center justify-center
+                   transition-all duration-700 group-hover:translate-x-1">&rarr;</span>
+    </a>
   </div>
-</section>
+</header>
 
 <!-- ── API offline banner ───────────────────────────────────────────────── -->
 <div id="api-banner" class="hidden max-w-4xl mx-auto px-4 mb-12">
@@ -96,127 +71,14 @@
   </div>
 </div>
 
-<!-- ── procedure ────────────────────────────────────────────────────────── -->
-<section id="procedure" class="max-w-5xl mx-auto px-4 py-16 scroll-mt-28">
+<!-- ── test case entry: the primary surface, so it stays fully expanded ──── -->
+<section id="entry" class="max-w-6xl mx-auto px-4 py-4 scroll-mt-28">
   <div class="bezel animate-fade-in-up">
-    <div class="bezel-inner p-8 md:p-12 space-y-8">
-      <div>
-        <span class="badge bg-sky-500/10 text-sky-400 border border-sky-500/20">The workflow</span>
-        <h2 class="text-3xl md:text-4xl font-bold tracking-tight mt-4">Machine Position → Probing → Correction</h2>
-      </div>
-
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
-        <div class="bg-white/5 rounded-2xl p-6 border border-white/10 space-y-3">
-          <p class="badge bg-white/10 text-white/70">1 &middot; Machine Position (X, Y, Z)</p>
-          <p class="text-sm text-white/50 leading-relaxed">
-            The DRO coordinates where you're performing the measurement. This is 
-            the reference point the machine is operating from. It changes as you 
-            adjust machine parameters during calibration.
-          </p>
-        </div>
-        <div class="bg-white/5 rounded-2xl p-6 border border-white/10 space-y-3">
-          <p class="badge bg-white/10 text-white/70">2 &middot; Tool Input (R)</p>
-          <p class="text-sm text-white/50 leading-relaxed">
-            The tool or probe you're using for this measurement. Single reference 
-            value that produces the four output readings. Tool length affects the 
-            Z datum chain, so changing tools shifts all measurements.
-          </p>
-        </div>
-        <div class="bg-white/5 rounded-2xl p-6 border border-white/10 space-y-3">
-          <p class="badge bg-emerald-500/10 text-emerald-400">3 &middot; Tool Output (A1, A2, B1, B2)</p>
-          <p class="text-sm text-white/50 leading-relaxed">
-            Four indicator readings taken at rotary positions: 
-            A1 at 0°, A2 at -90°, B1 at +90°, B2 at 0° (verification). 
-            <span class="text-emerald-400 font-medium">Target: all readings → 0</span> when perfectly aligned.
-          </p>
-        </div>
-        <div class="bg-white/5 rounded-2xl p-6 border border-white/10 space-y-3">
-          <p class="badge bg-sky-500/10 text-sky-400 border border-sky-500/20">4 &middot; Correction (ΔTZ, ΔAY, ΔAZ)</p>
-          <p class="text-sm text-white/50 leading-relaxed">
-            System calculates how much to adjust machine parameters: 
-            TZ (Part Kinematics Z), AY (Centerline Y), AZ (Centerline Z). 
-            Apply these corrections to improve centerline accuracy.
-          </p>
-        </div>
-      </div>
-
-      <div class="bg-white/5 rounded-2xl p-6 border border-white/10">
-        <p class="field-label mb-3">System calculates quality metrics and corrections</p>
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm mb-4">
-          <p class="text-white/60">Centerline error <span class="mono text-white">(B1 − A2) / 2</span> — primary correction target.</p>
-          <p class="text-white/60">Reading spread <span class="mono text-white">max − min</span> — measurement consistency check.</p>
-          <p class="text-white/60">Rotation match <span class="mono text-white">|A2 − B1|</span> — stations should mirror each other.</p>
-          <p class="text-white/60">Zero drift <span class="mono text-white">|B2 − A1|</span> — detects moved indicator or fixture shift.</p>
-        </div>
-        <div class="mt-4 pt-4 border-t border-white/10">
-          <p class="text-emerald-400 font-medium mb-2">Iterative Correction Process</p>
-          <p class="text-white/60 text-sm">
-            System calculates ΔTZ, ΔAY, ΔAZ corrections to bring all four readings toward zero. 
-            Apply corrections → re-probe → repeat until readings converge to [0, 0, 0, 0] = perfect alignment.
-          </p>
-        </div>
-      </div>
-
-      <p class="text-white/40 text-sm leading-relaxed">
-        Every value above is computed server-side by the Python model. Nothing on
-        this page recalculates it, so what you see is what the solver used.
-      </p>
-    </div>
-  </div>
-</section>
-
-<!-- ── run ──────────────────────────────────────────────────────────────── -->
-<section id="run" class="max-w-6xl mx-auto px-4 py-16 scroll-mt-28">
-  <div class="bezel animate-fade-in-up">
-    <div class="bezel-inner p-8 md:p-12 space-y-8">
-      <div class="flex items-start justify-between gap-6 flex-wrap">
-        <div>
-          <span class="badge bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">Step 1</span>
-          <h2 class="text-3xl md:text-4xl font-bold tracking-tight mt-4">The run</h2>
-          <p class="text-white/50 mt-2">A run holds every test case for one machine. It is reopened automatically if you come back.</p>
-        </div>
-        <div id="run-active" class="hidden text-right">
-          <p class="field-label">Active run</p>
-          <p id="run-id-label" class="mono text-sm text-emerald-400"></p>
-          <p class="text-xs text-white/40 mt-1"><span id="trial-count-label">0</span> test case(s) recorded</p>
-        </div>
-      </div>
-
-      <div id="run-idle" class="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
-        <div>
-          <label class="field-label" for="in-machine-label">Machine label (optional)</label>
-          <input class="field" id="in-machine-label" type="text" placeholder="VMX SR #2" style="text-align:left">
-        </div>
-        <div>
-          <label class="field-label" for="in-rotary-axis">Rotary axis</label>
-          <input class="field" id="in-rotary-axis" type="text" value="A" style="text-align:left">
-        </div>
-        <button id="btn-start-run" type="button"
-          class="bg-white text-black rounded-full px-6 py-3 font-medium button-magnetic">
-          Start run
-        </button>
-      </div>
-
-      <div id="run-summary" class="space-y-4"></div>
-
-      <div class="flex flex-wrap gap-3">
-        <button id="btn-export" type="button"
-          class="bg-white/5 border border-white/10 rounded-full px-6 py-2.5 text-sm button-magnetic text-white/70 hover:text-white">
-          Export run as CSV
-        </button>
-      </div>
-    </div>
-  </div>
-</section>
-
-<!-- ── test case entry ──────────────────────────────────────────────────── -->
-<section id="entry" class="max-w-6xl mx-auto px-4 py-16 scroll-mt-28">
-  <div class="bezel animate-fade-in-up">
-    <div class="bezel-inner p-8 md:p-12 space-y-8">
+    <div class="bezel-inner p-6 md:p-8 space-y-6">
 
       <div>
-        <span class="badge bg-sky-500/10 text-sky-400 border border-sky-500/20">Step 2</span>
-        <h2 class="text-3xl md:text-4xl font-bold tracking-tight mt-4">Enter test cases</h2>
+        <span class="badge bg-sky-500/10 text-sky-400 border border-sky-500/20">Step 1</span>
+        <h2 class="text-2xl md:text-3xl font-bold tracking-tight mt-3">Enter test cases</h2>
         <p class="text-white/50 mt-2">
           Five test cases minimum, no upper limit. Each row is eight numbers: the
           master data loaded in the control (&Delta;TZ, &Delta;AY, &Delta;AZ), the
@@ -305,21 +167,21 @@
 </section>
 
 <!-- ── the fitted answer ────────────────────────────────────────────────── -->
-<section id="estimate-section" class="hidden max-w-[92rem] mx-auto px-4 py-16 scroll-mt-28">
+<section id="estimate-section" class="hidden max-w-[92rem] mx-auto px-4 py-4 scroll-mt-28">
   <div class="bezel animate-fade-in-up">
-    <div class="bezel-inner p-8 md:p-12">
+    <div class="bezel-inner p-6 md:p-8">
       <div id="estimate-panel"></div>
     </div>
   </div>
 </section>
 
 <!-- ── history ──────────────────────────────────────────────────────────── -->
-<section id="history" class="max-w-[92rem] mx-auto px-4 py-16 scroll-mt-28">
+<section id="history" class="max-w-[92rem] mx-auto px-4 py-4 pb-12 scroll-mt-28">
   <div class="bezel animate-fade-in-up">
-    <div class="bezel-inner p-8 md:p-12 space-y-8">
+    <div class="bezel-inner p-6 md:p-8 space-y-6">
       <div>
-        <span class="badge bg-white/10 text-white/70">Step 3</span>
-        <h2 class="text-3xl md:text-4xl font-bold tracking-tight mt-4">Every test case</h2>
+        <span class="badge bg-white/10 text-white/70">Step 2</span>
+        <h2 class="text-2xl md:text-3xl font-bold tracking-tight mt-3">Every test case</h2>
         <p class="text-white/50 mt-2">
           Full record of the run. Edit a row if you mis-keyed a reading; delete
           one if the round was invalid.
@@ -367,7 +229,142 @@
   </div>
 </section>
 
-<footer class="max-w-6xl mx-auto px-4 py-16 border-t border-white/5">
+<!-- ── procedure (collapsed by default: the table is what an operator needs) ── -->
+<section id="procedure" class="max-w-6xl mx-auto px-4 pt-6 pb-2 scroll-mt-28">
+  <details id="procedure-details" class="bezel animate-fade-in-up group">
+    <summary class="bezel-inner px-6 py-4 flex items-center gap-3 cursor-pointer list-none
+                    hover:bg-white/[0.03] transition-colors rounded-[2rem]">
+      <span class="badge bg-sky-500/10 text-sky-400 border border-sky-500/20 shrink-0">Reference</span>
+      <span class="text-sm text-white/70 truncate">
+        Machine position → probing → correction
+      </span>
+      <span class="hidden sm:inline text-xs text-white/30 truncate">
+        what each of the eight numbers means
+      </span>
+      <span class="ml-auto text-xs text-white/40 shrink-0 flex items-center gap-1.5">
+        <span class="group-open:hidden">Show</span>
+        <span class="hidden group-open:inline">Hide</span>
+        <svg class="w-3.5 h-3.5 transition-transform group-open:rotate-180" viewBox="0 0 24 24"
+             fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M6 9l6 6 6-6" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </span>
+    </summary>
+
+    <div class="px-6 md:px-8 pb-8 pt-2 space-y-6">
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div class="bg-white/5 rounded-2xl p-5 border border-white/10 space-y-2">
+          <p class="badge bg-white/10 text-white/70">1 &middot; Loaded master data (TZ, AY, AZ)</p>
+          <p class="text-sm text-white/50 leading-relaxed">
+            The values that were keyed into the control for this round. The
+            readings are measured while these are loaded, which is what lets the
+            fit work out where the truth actually is.
+          </p>
+        </div>
+        <div class="bg-white/5 rounded-2xl p-5 border border-white/10 space-y-2">
+          <p class="badge bg-white/10 text-white/70">2 &middot; Tool input (R)</p>
+          <p class="text-sm text-white/50 leading-relaxed">
+            The tool or probe used for this measurement. Tool length sits in the
+            Z datum chain, so changing tools shifts every reading with it.
+          </p>
+        </div>
+        <div class="bg-white/5 rounded-2xl p-5 border border-white/10 space-y-2">
+          <p class="badge bg-emerald-500/10 text-emerald-400">3 &middot; Tool output (A1, A2, B1, B2)</p>
+          <p class="text-sm text-white/50 leading-relaxed">
+            Four indicator readings: A1 at 0&deg;, A2 at &minus;90&deg;,
+            B1 at +90&deg;, B2 back at 0&deg;. A1 and B2 are the same station, so
+            any gap between them is measurement noise, not geometry.
+          </p>
+        </div>
+        <div class="bg-white/5 rounded-2xl p-5 border border-white/10 space-y-2">
+          <p class="badge bg-sky-500/10 text-sky-400 border border-sky-500/20">4 &middot; Result (TZ, AY, AZ)</p>
+          <p class="text-sm text-white/50 leading-relaxed">
+            The fitted master data, with a standard error and a 95% interval so
+            you can tell whether more rounds are needed. Key these into the
+            control.
+          </p>
+        </div>
+      </div>
+
+      <div class="bg-white/5 rounded-2xl p-5 border border-white/10">
+        <p class="field-label mb-3">How the four readings separate</p>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
+          <p class="text-white/60">Centerline <span class="mono text-white">(B1 &minus; A2) / 2</span> &mdash; the rotary offset, drives AZ.</p>
+          <p class="text-white/60">Common <span class="mono text-white">mean of all four</span> &mdash; a Z datum shift, drives TZ.</p>
+          <p class="text-white/60">Symmetry <span class="mono text-white">zero vs 90&deg; stations</span> &mdash; in-plane term, drives AY.</p>
+          <p class="text-white/60">Drift <span class="mono text-white">|B2 &minus; A1|</span> &mdash; pure noise, sets how much each round is trusted.</p>
+        </div>
+      </div>
+
+      <p class="text-white/40 text-sm leading-relaxed">
+        Every value is computed server-side by the Python model. Nothing on this
+        page recalculates it, so what you see is what the solver used.
+      </p>
+    </div>
+  </details>
+</section>
+
+<!-- ── run ──────────────────────────────────────────────────────────────── -->
+<!--
+  Optional. Fitting needs no run: the table is the input, so this is only for
+  operators who want a named, exportable record. Collapsed so it costs no space.
+-->
+<section id="run" class="max-w-6xl mx-auto px-4 py-2 scroll-mt-28">
+  <details class="bezel animate-fade-in-up group">
+    <summary class="bezel-inner px-6 py-4 flex items-center gap-3 cursor-pointer list-none
+                    hover:bg-white/[0.03] transition-colors rounded-[2rem]">
+      <span class="badge bg-white/10 text-white/60 shrink-0">Optional</span>
+      <span class="text-sm text-white/70 truncate">Save this session as a named run</span>
+      <span class="hidden sm:inline text-xs text-white/30 truncate">keeps a record and enables CSV export</span>
+      <span class="ml-auto text-xs text-white/40 shrink-0 flex items-center gap-1.5">
+        <span class="group-open:hidden">Show</span>
+        <span class="hidden group-open:inline">Hide</span>
+        <svg class="w-3.5 h-3.5 transition-transform group-open:rotate-180" viewBox="0 0 24 24"
+             fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M6 9l6 6 6-6" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </span>
+    </summary>
+    <div class="px-6 md:px-8 pb-8 pt-2 space-y-6">
+      <div class="flex items-start justify-between gap-6 flex-wrap">
+        <div>
+          <p class="text-white/50 mt-2">A run holds every test case for one machine. It is reopened automatically if you come back.</p>
+        </div>
+        <div id="run-active" class="hidden text-right">
+          <p class="field-label">Active run</p>
+          <p id="run-id-label" class="mono text-sm text-emerald-400"></p>
+          <p class="text-xs text-white/40 mt-1"><span id="trial-count-label">0</span> test case(s) recorded</p>
+        </div>
+      </div>
+
+      <div id="run-idle" class="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
+        <div>
+          <label class="field-label" for="in-machine-label">Machine label (optional)</label>
+          <input class="field" id="in-machine-label" type="text" placeholder="VMX SR #2" style="text-align:left">
+        </div>
+        <div>
+          <label class="field-label" for="in-rotary-axis">Rotary axis</label>
+          <input class="field" id="in-rotary-axis" type="text" value="A" style="text-align:left">
+        </div>
+        <button id="btn-start-run" type="button"
+          class="bg-white text-black rounded-full px-6 py-3 font-medium button-magnetic">
+          Start run
+        </button>
+      </div>
+
+      <div id="run-summary" class="space-y-4"></div>
+
+      <div class="flex flex-wrap gap-3">
+        <button id="btn-export" type="button"
+          class="bg-white/5 border border-white/10 rounded-full px-6 py-2.5 text-sm button-magnetic text-white/70 hover:text-white">
+          Export run as CSV
+        </button>
+      </div>
+    </div>
+  </details>
+</section>
+
+<footer class="max-w-6xl mx-auto px-4 py-8 border-t border-white/5">
   <p class="text-white/30 text-sm">
     Centerline is <span class="mono">(B1 &minus; A2) / 2</span>. All maths runs
     server-side in <span class="mono">src/calibration/</span>; this page renders
