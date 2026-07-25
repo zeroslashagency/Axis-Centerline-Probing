@@ -1,0 +1,8 @@
+# Test suites and docs are not runtime assets. They stay in git; this only
+# controls what is uploaded to the edge.
+tests/
+data/
+.verify/
+__pycache__/
+*.pyc
+.DS_Store
