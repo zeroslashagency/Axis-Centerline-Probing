@@ -8,13 +8,13 @@ Demonstrates all solution strategies for the underdetermined inverse problem:
   4. Solution space enumeration
 """
 
-from inverse_solver import (
+from src.core.inverse_solver import (
     solve_inverse,
     reconstruct_inputs,
     validate_reconstruction,
     forward_check,
 )
-from centerline import VMXFieldCalc
+from src.core.centerline import VMXFieldCalc
 
 
 def test_perfect_roundtrip():

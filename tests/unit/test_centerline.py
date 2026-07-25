@@ -8,8 +8,8 @@ import copy
 import math
 import unittest
 
-from centerline import VMXFieldCalc, BCCenterlineCalc
-from fit import fit_circle, fit_sphere, rotary_center_from_angles
+from src.core.centerline import VMXFieldCalc, BCCenterlineCalc
+from src.core.fit import fit_circle, fit_sphere, rotary_center_from_angles
 
 
 TOL = 1e-6   # 1 nanometre in mm — tighter than any real measurement

@@ -1,0 +1,281 @@
+/*
+ * Calibrator styling.
+ *
+ * Same design language as the premium prototype: near-black ground, film grain,
+ * double-bezel glass cards, magnetic buttons, staggered entrances.  Extracted
+ * from the inline <style> of the prototype into a real stylesheet so the markup
+ * stays readable and the theme can be changed in one place.
+ *
+ * Tailwind (CDN) handles layout and colour utilities.  This file owns only what
+ * Tailwind cannot express: keyframes, the grain overlay, the bezel treatment,
+ * and the numeric-input behaviour a shop-floor operator needs.
+ */
+
+:root {
+    --ground: #050505;
+    --panel: #0a0a0a;
+    --bezel: rgba(255, 255, 255, 0.1);
+    --ease-out-expo: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+/* ---------- entrances ---------- */
+
+@keyframes fadeInUp {
+    from { opacity: 0; transform: translateY(2rem); }
+    to   { opacity: 1; transform: translateY(0); }
+}
+
+.animate-fade-in-up {
+    animation: fadeInUp 0.8s var(--ease-out-expo) forwards;
+}
+
+.delay-100 { animation-delay: 0.1s; }
+.delay-200 { animation-delay: 0.2s; }
+.delay-300 { animation-delay: 0.3s; }
+.delay-400 { animation-delay: 0.4s; }
+
+/*
+ * Respect the OS reduced-motion setting.  Entrance animations start at
+ * opacity 0, so simply disabling them would leave the page invisible; the
+ * content has to be forced visible instead.
+ */
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+    }
+    .animate-fade-in-up { opacity: 1; transform: none; }
+}
+
+/* ---------- film grain ---------- */
+
+.noise-overlay {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 50;
+    opacity: 0.03;
+    background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)'/%3E%3C/svg%3E");
+}
+
+/* ---------- double-bezel glass card ---------- */
+
+.bezel {
+    background: rgba(255, 255, 255, 0.05);
+    backdrop-filter: blur(24px);
+    border: 1px solid var(--bezel);
+    border-radius: 2rem;
+    padding: 0.5rem;
+    box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.6);
+}
+
+.bezel-inner {
+    background: var(--panel);
+    border-radius: calc(2rem - 0.5rem);
+    box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.1);
+}
+
+/* ---------- buttons ---------- */
+
+.button-magnetic {
+    transition: all 700ms var(--ease-out-expo);
+}
+
+.button-magnetic:hover:not(:disabled) { transform: translateY(-2px); }
+.button-magnetic:active:not(:disabled) { transform: scale(0.98); }
+
+.button-magnetic:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+
+/* Visible keyboard focus. Operators work with gloves on trackpads; several
+ * tab through the form. Removing the outline without a replacement fails
+ * WCAG 2.4.7, so every interactive element gets a clear focus ring. */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible {
+    outline: 2px solid rgba(52, 211, 153, 0.9);
+    outline-offset: 2px;
+}
+
+/* ---------- inputs ---------- */
+
+.field {
+    width: 100%;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 0.75rem;
+    padding: 0.625rem 0.875rem;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.875rem;
+    color: #fff;
+    text-align: right;
+    transition: border-color 300ms var(--ease-out-expo),
+                background-color 300ms var(--ease-out-expo);
+}
+
+.field:focus {
+    outline: none;
+    border-color: rgba(52, 211, 153, 0.5);
+    background: rgba(255, 255, 255, 0.08);
+}
+
+/* A field the server rejected. Paired with aria-invalid and a text message,
+ * never colour alone, so it is not lost on a colour-blind operator. */
+.field[aria-invalid="true"] {
+    border-color: rgba(248, 113, 113, 0.7);
+    background: rgba(248, 113, 113, 0.08);
+}
+
+.field::placeholder { color: rgba(255, 255, 255, 0.2); }
+
+/* Spinners are a liability on a numeric shop-floor form: a stray scroll or
+ * arrow key silently changes a recorded measurement. */
+.field[type="number"]::-webkit-inner-spin-button,
+.field[type="number"]::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+}
+.field[type="number"] { -moz-appearance: textfield; appearance: textfield; }
+
+.field-label {
+    display: block;
+    font-size: 0.6875rem;
+    text-transform: uppercase;
+    letter-spacing: 0.12em;
+    color: rgba(255, 255, 255, 0.4);
+    margin-bottom: 0.375rem;
+}
+
+/* ---------- data table ---------- */
+
+.trial-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-variant-numeric: tabular-nums;
+}
+
+.trial-table th {
+    font-size: 0.6875rem;
+    text-transform: uppercase;
+    letter-spacing: 0.12em;
+    color: rgba(255, 255, 255, 0.35);
+    font-weight: 500;
+    text-align: right;
+    padding: 0 0.75rem 0.75rem 0;
+    white-space: nowrap;
+}
+
+.trial-table th:first-child,
+.trial-table td:first-child { text-align: left; }
+
+.trial-table td {
+    padding: 0.75rem 0.75rem 0.75rem 0;
+    text-align: right;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.875rem;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.trial-table tbody tr { transition: background-color 300ms var(--ease-out-expo); }
+.trial-table tbody tr:hover { background: rgba(255, 255, 255, 0.03); }
+
+/* Group boundaries: machine base | master data | readings | derived.
+ * Without these the row is 12 undifferentiated numbers. */
+.group-edge { border-left: 1px solid rgba(255, 255, 255, 0.08); padding-left: 0.75rem; }
+
+.row-pass { background: rgba(16, 185, 129, 0.04); }
+.row-fail { background: rgba(248, 113, 113, 0.03); }
+
+/* ---------- deviation bars ---------- */
+
+.bar-track {
+    flex: 1;
+    height: 1.75rem;
+    background: rgba(255, 255, 255, 0.05);
+    border-radius: 0.5rem;
+    overflow: hidden;
+    position: relative;
+}
+
+.bar-fill {
+    height: 100%;
+    border-radius: 0.5rem;
+    transition: width 1s var(--ease-out-expo);
+    background: rgba(255, 255, 255, 0.15);
+}
+
+.bar-fill.is-best {
+    background: linear-gradient(to right, #10b981, #34d399);
+    box-shadow: 0 0 24px rgba(16, 185, 129, 0.35);
+}
+
+/* The tolerance line: the whole point of the chart is whether a bar clears it. */
+.bar-limit {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    background: rgba(251, 191, 36, 0.7);
+}
+
+/* ---------- toasts ---------- */
+
+/* Anchored bottom-right rather than bottom-centre: centred toasts sat directly
+ * on top of the action buttons and the data table. Column-reverse keeps the
+ * newest message nearest the corner. */
+.toast-stack {
+    position: fixed;
+    bottom: 1.5rem;
+    right: 1.5rem;
+    z-index: 60;
+    display: flex;
+    flex-direction: column-reverse;
+    gap: 0.5rem;
+    align-items: flex-end;
+    pointer-events: none;
+}
+
+.toast {
+    backdrop-filter: blur(24px);
+    border-radius: 9999px;
+    padding: 0.75rem 1.5rem;
+    font-size: 0.875rem;
+    border: 1px solid;
+    box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.7);
+    animation: fadeInUp 0.4s var(--ease-out-expo) forwards;
+    max-width: min(90vw, 40rem);
+    text-align: center;
+}
+
+.toast-error   { background: rgba(239, 68, 68, 0.12);  border-color: rgba(239, 68, 68, 0.3);  color: #fca5a5; }
+.toast-success { background: rgba(16, 185, 129, 0.12); border-color: rgba(16, 185, 129, 0.3); color: #6ee7b7; }
+.toast-info    { background: rgba(255, 255, 255, 0.06); border-color: rgba(255, 255, 255, 0.15); color: rgba(255, 255, 255, 0.75); }
+
+/* ---------- misc ---------- */
+
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+.badge {
+    display: inline-block;
+    border-radius: 9999px;
+    padding: 0.25rem 0.75rem;
+    font-size: 0.625rem;
+    text-transform: uppercase;
+    letter-spacing: 0.16em;
+    font-weight: 500;
+}
+
+/* Screen-reader-only, for live regions and table captions. */
+.sr-only {
+    position: absolute;
+    width: 1px; height: 1px;
+    padding: 0; margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border-width: 0;
+}

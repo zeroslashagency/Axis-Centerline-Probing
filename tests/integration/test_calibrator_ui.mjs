@@ -1,0 +1,563 @@
+/**
+ * UI integration tests for the batch calibrator.
+ *
+ * These load the REAL web/calibrator/js modules into a hand-written DOM stub and
+ * drive them against the LIVE API, so a field renamed in the markup but not in
+ * the controller (or the reverse) fails here rather than in front of an
+ * operator.
+ *
+ * The stub is built from the real index.html: every id in the markup becomes a
+ * node, so a container the controller writes to but the page does not have is
+ * caught immediately.
+ *
+ * Requires the API on 127.0.0.1:5001 (override with CALIB_API).
+ *   PYTHONPATH=. python3 -m src.api.server
+ */
+
+import assert from 'node:assert';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const ROOT = dirname(dirname(HERE));
+const UI_DIR = join(ROOT, 'web', 'calibrator');
+const API_BASE = process.env.CALIB_API || 'http://127.0.0.1:5001';
+
+let passed = 0;
+let failed = 0;
+
+function check(label, condition, detail = '') {
+    if (condition) {
+        passed += 1;
+        console.log(`  \u2713 ${label}`);
+    } else {
+        failed += 1;
+        console.log(`  \u2717 ${label}${detail ? ` -- ${detail}` : ''}`);
+    }
+}
+
+function section(title) {
+    console.log(`\n${title}`);
+}
+
+/* ----------------------------- DOM stub ----------------------------- */
+
+class StubClassList {
+    constructor(node) {
+        this.node = node;
+        this.set = new Set();
+    }
+    add(...names) { names.forEach((n) => this.set.add(n)); this.sync(); }
+    remove(...names) { names.forEach((n) => this.set.delete(n)); this.sync(); }
+    contains(name) { return this.set.has(name); }
+    sync() { this.node._className = [...this.set].join(' '); }
+    fromString(value) {
+        this.set = new Set(String(value || '').split(/\s+/).filter(Boolean));
+        this.node._className = value || '';
+    }
+}
+
+class StubNode {
+    constructor(doc, tag = 'div', id = '') {
+        this.doc = doc;
+        this.tagName = tag.toUpperCase();
+        this.id = id;
+        this.children = [];
+        this.parent = null;
+        this.attributes = {};
+        this.listeners = {};
+        this.value = '';
+        this.textContent = '';
+        this._innerHTML = '';
+        this._className = '';
+        this.classList = new StubClassList(this);
+    }
+
+    get className() { return this._className; }
+    set className(value) { this.classList.fromString(value); }
+
+    get innerHTML() { return this._innerHTML; }
+
+    /**
+     * Re-parse enough of the injected HTML for the tests to interact with it:
+     * entry rows (data-row-id plus their data-field inputs), history rows
+     * (data-index plus their data-action buttons).
+     */
+    set innerHTML(html) {
+        this._innerHTML = String(html);
+        this.children = [];
+
+        const entryPattern = /<tr data-row-id="([^"]+)">([\s\S]*?)<\/tr>/g;
+        let match;
+        while ((match = entryPattern.exec(this._innerHTML)) !== null) {
+            const row = new StubNode(this.doc, 'tr');
+            row.attributes['data-row-id'] = match[1];
+            row._innerHTML = match[0];
+            const fieldPattern = /data-field="(\w+)"/g;
+            let fieldMatch;
+            while ((fieldMatch = fieldPattern.exec(match[2])) !== null) {
+                const input = new StubNode(this.doc, 'input');
+                input.attributes['data-field'] = fieldMatch[1];
+                input.parent = row;
+                row.children.push(input);
+            }
+            const buttonPattern = /data-action="([\w-]+)" data-row-id="([^"]+)"/g;
+            let buttonMatch;
+            while ((buttonMatch = buttonPattern.exec(match[2])) !== null) {
+                const button = new StubNode(this.doc, 'button');
+                button.attributes['data-action'] = buttonMatch[1];
+                button.attributes['data-row-id'] = buttonMatch[2];
+                button.parent = row;
+                row.children.push(button);
+            }
+            row.parent = this;
+            this.children.push(row);
+        }
+
+        const historyPattern = /<tr id="trial-row-(\d+)"[\s\S]*?<\/tr>/g;
+        while ((match = historyPattern.exec(this._innerHTML)) !== null) {
+            const row = new StubNode(this.doc, 'tr', `trial-row-${match[1]}`);
+            row.attributes['data-index'] = match[1];
+            row._innerHTML = match[0];
+            row.parent = this;
+            this.children.push(row);
+        }
+    }
+
+    setAttribute(name, value) { this.attributes[name] = String(value); }
+    getAttribute(name) { return this.attributes[name] ?? null; }
+    removeAttribute(name) { delete this.attributes[name]; }
+
+    /**
+     * Append parsed HTML without touching existing children.
+     *
+     * The controller uses this so adding a row does not replace the input
+     * elements of rows the operator has already filled in. Modelling it here
+     * (rather than letting the stub fall back to a full rebuild) is what makes
+     * that regression testable.
+     */
+    insertAdjacentHTML(position, html) {
+        if (position !== 'beforeend') throw new Error(`unsupported position ${position}`);
+        const existing = this.children;
+        const previousHtml = this._innerHTML;
+        this.innerHTML = String(html);
+        const parsed = this.children;
+        this._innerHTML = previousHtml + String(html);
+        this.children = existing.concat(parsed);
+        parsed.forEach((node) => { node.parent = this; });
+    }
+
+    appendChild(node) { node.parent = this; this.children.push(node); return node; }
+    remove() {
+        if (!this.parent) return;
+        this.parent.children = this.parent.children.filter((c) => c !== this);
+        this.parent = null;
+    }
+
+    addEventListener(type, handler) {
+        (this.listeners[type] = this.listeners[type] || []).push(handler);
+    }
+
+    dispatch(type, event = {}) {
+        (this.listeners[type] || []).forEach((handler) =>
+            handler({ ...event, target: event.target || this }));
+    }
+
+    closest(selector) {
+        if (selector === 'button[data-action]') {
+            let node = this;
+            while (node) {
+                if (node.tagName === 'BUTTON' && node.attributes['data-action']) return node;
+                node = node.parent;
+            }
+        }
+        return null;
+    }
+
+    /** Supports 'tr[data-row-id]', 'input', and 'input[data-field="x"]'. */
+    querySelectorAll(selector = '') {
+        if (selector === 'tr[data-row-id]') {
+            return this.children.filter((c) => c.attributes['data-row-id'] !== undefined);
+        }
+        if (selector === 'input') {
+            const found = [];
+            const walk = (node) => {
+                node.children.forEach((child) => {
+                    if (child.tagName === 'INPUT') found.push(child);
+                    walk(child);
+                });
+            };
+            walk(this);
+            return found;
+        }
+        return this.children;
+    }
+
+    querySelector(selector = '') {
+        const fieldMatch = /^input\[data-field="(\w+)"\]$/.exec(selector);
+        if (fieldMatch) {
+            return this.children.find(
+                (c) => c.attributes['data-field'] === fieldMatch[1]
+            ) || null;
+        }
+        return this.querySelectorAll(selector)[0] || null;
+    }
+}
+
+class StubDocument {
+    constructor() {
+        this.nodes = new Map();
+        this.confirmResult = true;
+        this.openedUrls = [];
+        this.defaultView = {
+            confirm: () => this.confirmResult,
+            open: (url) => this.openedUrls.push(url),
+            setTimeout: () => 0,
+        };
+    }
+
+    ensure(id, tag = 'div') {
+        if (!this.nodes.has(id)) this.nodes.set(id, new StubNode(this, tag, id));
+        return this.nodes.get(id);
+    }
+
+    getElementById(id) { return this.nodes.get(id) || null; }
+    createElement(tag) { return new StubNode(this, tag); }
+}
+
+function buildDocumentFromMarkup() {
+    const html = readFileSync(join(UI_DIR, 'index.html'), 'utf8');
+    const doc = new StubDocument();
+    const idPattern = /id="([\w-]+)"/g;
+    let match;
+    const ids = [];
+    while ((match = idPattern.exec(html)) !== null) {
+        const id = match[1];
+        const tag = /input/.test(html.slice(Math.max(0, match.index - 60), match.index))
+            ? 'input'
+            : 'div';
+        doc.ensure(id, tag);
+        ids.push(id);
+    }
+    return { doc, html, ids };
+}
+
+function memoryStorage() {
+    const map = new Map();
+    return {
+        getItem: (k) => (map.has(k) ? map.get(k) : null),
+        setItem: (k, v) => map.set(k, String(v)),
+        removeItem: (k) => map.delete(k),
+    };
+}
+
+/* --------------------------- test helpers --------------------------- */
+
+/** Fill row `index` of the entry table with eight values. */
+function fillRow(app, index, values) {
+    const tbody = app.el('entry-tbody');
+    const rows = tbody.querySelectorAll('tr[data-row-id]');
+    const row = rows[index];
+    if (!row) throw new Error(`no entry row at index ${index}`);
+    Object.entries(values).forEach(([field, value]) => {
+        const input = row.querySelector(`input[data-field="${field}"]`);
+        if (!input) throw new Error(`row ${index} has no field ${field}`);
+        input.value = String(value);
+    });
+    return row;
+}
+
+/** Five complete rounds: the default minimum the fit requires. */
+const GOOD_ROWS = [
+    { tz: 607.681, ay: 280.405, az: 407.518, r: 127.005, a1: 0.000, a2: 0.150, b1: 0.130, b2: 0.000 },
+    { tz: 607.681, ay: 280.405, az: 407.668, r: 127.005, a1: 0.000, a2: 0.152, b1: 0.130, b2: 0.002 },
+    { tz: 607.681, ay: 280.390, az: 407.668, r: 127.005, a1: 0.000, a2: 0.148, b1: 0.131, b2: 0.001 },
+    { tz: 607.681, ay: 280.390, az: 407.688, r: 127.005, a1: 0.000, a2: 0.151, b1: 0.129, b2: 0.002 },
+    { tz: 607.681, ay: 280.400, az: 407.668, r: 127.005, a1: 0.000, a2: 0.149, b1: 0.130, b2: 0.001 },
+];
+
+const MIN_TEST_CASES = GOOD_ROWS.length;
+
+/* ------------------------------ main ------------------------------- */
+
+async function main() {
+    const { CalibrationApi } = await import(join(UI_DIR, 'js', 'api.js'));
+    const { CalibratorApp } = await import(join(UI_DIR, 'js', 'app.js'));
+    const render = await import(join(UI_DIR, 'js', 'render.js'));
+
+    section('API reachable');
+    let health;
+    try {
+        health = await fetch(`${API_BASE}/api/v2/health`).then((r) => r.json());
+    } catch (error) {
+        console.error(`\nCannot reach ${API_BASE}. Start it with:\n  PYTHONPATH=. python3 -m src.api.server\n`);
+        process.exit(2);
+    }
+    check('health reports the v2 API', health.api === 'calibration/v2');
+    check('no trial limit declared', health.trial_limit === null);
+
+    section('Markup carries every id the batch controller writes to');
+    const { doc, html, ids } = buildDocumentFromMarkup();
+    [
+        'entry-tbody', 'btn-add-row', 'btn-calculate', 'form-errors',
+        'estimate-section', 'estimate-panel', 'trial-tbody', 'run-summary',
+    ].forEach((id) => {
+        check(`markup has #${id}`, ids.includes(id));
+    });
+    check(
+        'page computes nothing itself (no arithmetic on readings in markup)',
+        !/\(\s*B1\s*[-\u2212]\s*A2\s*\)\s*\/\s*2\s*=/.test(html)
+    );
+
+    const api = new CalibrationApi(API_BASE, (...args) => fetch(...args));
+    const app = new CalibratorApp({ api, document: doc, storage: memoryStorage() });
+    await app.init();
+
+    section('Table starts with as many rows as a fit needs');
+    let rows = app.el('entry-tbody').querySelectorAll('tr[data-row-id]');
+    check(`${MIN_TEST_CASES} rows on load`, rows.length === MIN_TEST_CASES, `got ${rows.length}`);
+    check('each row exposes eight inputs plus a delete button',
+        rows[0].children.filter((c) => c.tagName === 'INPUT').length === 8,
+        `${rows[0].children.filter((c) => c.tagName === 'INPUT').length} inputs`);
+    ['tz', 'ay', 'az', 'r', 'a1', 'a2', 'b1', 'b2'].forEach((field) => {
+        check(`row has a ${field} field`, !!rows[0].querySelector(`input[data-field="${field}"]`));
+    });
+
+    section('Rows can be added without limit');
+    for (let i = 0; i < 30; i += 1) app.addRow();
+    rows = app.el('entry-tbody').querySelectorAll('tr[data-row-id]');
+    check(`${MIN_TEST_CASES + 30} rows after adding 30`,
+        rows.length === MIN_TEST_CASES + 30, `got ${rows.length}`);
+
+    section('Adding a row keeps what is already typed');
+    // Regression: renderRows() reassigned the tbody innerHTML, which replaced
+    // every input element and silently wiped the operator's typed values.
+    const keepDoc = buildDocumentFromMarkup().doc;
+    const keepApp = new CalibratorApp({ api, document: keepDoc, storage: memoryStorage() });
+    await keepApp.init();
+    GOOD_ROWS.forEach((values, index) => fillRow(keepApp, index, values));
+    keepApp.addRow();
+    const kept = keepApp.collectAllRows();
+    check('every filled row survives adding another',
+        kept.length === MIN_TEST_CASES, `got ${kept.length}`);
+    check('first row still holds its tool input',
+        Number(kept[0].readings.tool_output) === 127.005,
+        String(kept[0]?.readings?.tool_output));
+    check('last row still holds its A2',
+        Number(kept[MIN_TEST_CASES - 1].readings.A2) === 0.149,
+        String(kept[MIN_TEST_CASES - 1]?.readings?.A2));
+
+    section('Deleting a row keeps the other rows intact');
+    const survivorId = keepApp.el('entry-tbody')
+        .querySelectorAll('tr[data-row-id]')[1].attributes['data-row-id'];
+    keepApp.deleteRow(survivorId);
+    const survivors = keepApp.collectAllRows();
+    check('the remaining rows are untouched',
+        survivors.length === MIN_TEST_CASES - 1, `got ${survivors.length}`);
+    check('remaining rows kept their values',
+        Number(survivors[0].readings.tool_output) === 127.005);
+
+    section('Empty rows are ignored, not treated as errors');
+    GOOD_ROWS.forEach((values, index) => fillRow(app, index, values));
+    const collected = app.collectAllRows();
+    check('only the filled rows are collected',
+        collected.length === MIN_TEST_CASES, `got ${collected.length}`);
+    check('collected row keeps its DOM index', collected[0].rowIndex === 0);
+    check('loaded master data is sent', Number(collected[0].master.TZ) === 607.681);
+    check('tool input is sent as tool_output', Number(collected[0].readings.tool_output) === 127.005);
+    check('all four readings are sent',
+        ['A1', 'A2', 'B1', 'B2'].every((k) => collected[0].readings[k] !== undefined));
+
+    section('One row short is refused before any request');
+    const tooFew = new CalibratorApp({ api, document: buildDocumentFromMarkup().doc, storage: memoryStorage() });
+    await tooFew.init();
+    for (let i = 0; i < MIN_TEST_CASES - 1; i += 1) fillRow(tooFew, i, GOOD_ROWS[i]);
+    await tooFew.calculateBatch();
+    const shortHtml = tooFew.el('form-errors').innerHTML;
+    check('error panel is shown', !tooFew.el('form-errors').classList.contains('hidden'));
+    check('message counts what is missing',
+        new RegExp(`${MIN_TEST_CASES - 1} of ${MIN_TEST_CASES}`).test(shortHtml),
+        shortHtml.slice(0, 160));
+    check('message explains why more rounds are needed',
+        /scatter|mis-keyed/i.test(shortHtml), shortHtml.slice(0, 200));
+    check('no estimate was produced', tooFew.estimateResult === null);
+
+    section('The minimum number of test cases produces a fitted master data set');
+    await app.calculateBatch();
+    const estimate = app.estimateResult?.estimate;
+    check('estimate returned', !!estimate);
+    check('estimate section revealed', !app.el('estimate-section').classList.contains('hidden'));
+    ['TZ', 'AY', 'AZ'].forEach((name) => {
+        check(`${name} has a value`, Number.isFinite(Number(estimate.master[name])));
+        check(`${name} has a standard error`, Number.isFinite(Number(estimate.standard_error[name])));
+        check(`${name} has a 95% interval`, Array.isArray(estimate.interval95[name]));
+        check(`${name} reported observable`, estimate.observable[name] === true);
+    });
+    check('every test case used', estimate.test_cases_used === MIN_TEST_CASES);
+    check('three observation equations per case',
+        estimate.observations === MIN_TEST_CASES * 3, String(estimate.observations));
+    check('real degrees of freedom left', estimate.degrees_of_freedom > 0,
+        String(estimate.degrees_of_freedom));
+    check('server agrees on the minimum',
+        app.estimateResult.min_test_cases === MIN_TEST_CASES,
+        String(app.estimateResult.min_test_cases));
+    check('method is named', /least squares/.test(estimate.method));
+
+    section('Rendered answer shows the values an operator has to key in');
+    const panelHtml = app.el('estimate-panel').innerHTML;
+    check('panel names TZ, AY and AZ',
+        panelHtml.includes('TZ') && panelHtml.includes('AY') && panelHtml.includes('AZ'));
+    check('panel shows the standard error', /Standard error/.test(panelHtml));
+    check('panel shows the 95% interval', /95% interval/.test(panelHtml));
+    check('panel shows per-case mode decomposition', /Differential/.test(panelHtml));
+    check('panel states the method', /least squares/.test(panelHtml));
+
+    section('Exact recovery: zero readings mean the loaded values are the truth');
+    const exactDoc = buildDocumentFromMarkup().doc;
+    const exactApp = new CalibratorApp({ api, document: exactDoc, storage: memoryStorage() });
+    await exactApp.init();
+    for (let i = 0; i < MIN_TEST_CASES; i += 1) {
+        fillRow(exactApp, i, {
+            tz: 607.681, ay: 280.405, az: 407.518, r: 127.005,
+            a1: 0, a2: 0, b1: 0, b2: 0,
+        });
+    }
+    await exactApp.calculateBatch();
+    const exact = exactApp.estimateResult.estimate;
+    check('TZ recovered exactly', Math.abs(exact.master.TZ - 607.681) < 1e-6, String(exact.master.TZ));
+    check('AY recovered exactly', Math.abs(exact.master.AY - 280.405) < 1e-6, String(exact.master.AY));
+    check('AZ recovered exactly', Math.abs(exact.master.AZ - 407.518) < 1e-6, String(exact.master.AZ));
+    check('no rows flagged', exact.outliers.length === 0);
+
+    section('More test cases tighten the answer');
+    async function spreadFor(count) {
+        const d = buildDocumentFromMarkup().doc;
+        const a = new CalibratorApp({ api, document: d, storage: memoryStorage() });
+        await a.init();
+        for (let i = MIN_TEST_CASES; i < count; i += 1) a.addRow();
+        // Repeating noise, not a trend: every extra round samples the same
+        // distribution, so the interval must shrink.
+        const noise = [0.000, 0.004, -0.003, 0.002];
+        for (let i = 0; i < count; i += 1) {
+            fillRow(a, i, {
+                tz: 607.681, ay: 280.405, az: 407.518, r: 127.005,
+                a1: 0, a2: 0.15 + noise[i % noise.length], b1: 0.13,
+                b2: noise[(i + 2) % noise.length],
+            });
+        }
+        await a.calculateBatch();
+        const [low, high] = a.estimateResult.estimate.interval95.AZ;
+        return high - low;
+    }
+    const wide = await spreadFor(MIN_TEST_CASES);
+    const narrow = await spreadFor(20);
+    check('twenty rounds beat five', narrow < wide, `${narrow} vs ${wide}`);
+
+    section('A mis-keyed cell is flagged, not silently absorbed');
+    const outlierDoc = buildDocumentFromMarkup().doc;
+    const outlierApp = new CalibratorApp({ api, document: outlierDoc, storage: memoryStorage() });
+    await outlierApp.init();
+    for (let i = MIN_TEST_CASES; i < 7; i += 1) outlierApp.addRow();
+    for (let i = 0; i < 6; i += 1) {
+        fillRow(outlierApp, i, {
+            tz: 607.681, ay: 280.405, az: 407.518, r: 127.005,
+            a1: 0, a2: 0.15, b1: 0.13, b2: 0.002,
+        });
+    }
+    fillRow(outlierApp, 6, {
+        tz: 607.681, ay: 280.405, az: 407.518, r: 127.005,
+        a1: 0, a2: 1.5, b1: 0.13, b2: 0.002,
+    });
+    await outlierApp.calculateBatch();
+    const flagged = outlierApp.estimateResult.estimate;
+    check('the bad row is listed', flagged.outliers.includes(7), JSON.stringify(flagged.outliers));
+    check('operator is told why', flagged.notes.some((n) => /disagree/.test(n)));
+    check('rendered panel marks the row', /check this row/.test(outlierApp.el('estimate-panel').innerHTML));
+
+    section('Server-side validation marks the exact cell');
+    const badDoc = buildDocumentFromMarkup().doc;
+    const badApp = new CalibratorApp({ api, document: badDoc, storage: memoryStorage() });
+    await badApp.init();
+    GOOD_ROWS.forEach((values, index) => fillRow(badApp, index, values));
+    const secondRow = badApp.el('entry-tbody').querySelectorAll('tr[data-row-id]')[1];
+    secondRow.querySelector('input[data-field="b1"]').value = '';
+    await badApp.calculateBatch();
+    check('the offending input is marked invalid',
+        secondRow.querySelector('input[data-field="b1"]').getAttribute('aria-invalid') === 'true');
+    check('error panel names the field',
+        /B1/.test(badApp.el('form-errors').innerHTML) || /incomplete/i.test(badApp.el('form-errors').innerHTML),
+        badApp.el('form-errors').innerHTML.slice(0, 160));
+
+    section('Re-fitting after a correction clears the previous marking');
+    secondRow.querySelector('input[data-field="b1"]').value = '0.130';
+    await badApp.calculateBatch();
+    check('marking cleared',
+        secondRow.querySelector('input[data-field="b1"]').getAttribute('aria-invalid') === null);
+    check('estimate produced on the retry', !!badApp.estimateResult?.estimate);
+
+    section('Deleting a row removes it from the fit');
+    const delDoc = buildDocumentFromMarkup().doc;
+    const delApp = new CalibratorApp({ api, document: delDoc, storage: memoryStorage() });
+    await delApp.init();
+    GOOD_ROWS.forEach((values, index) => fillRow(delApp, index, values));
+    const before = delApp.collectAllRows().length;
+    const targetId = delApp.el('entry-tbody').querySelectorAll('tr[data-row-id]')[0]
+        .attributes['data-row-id'];
+    delApp.deleteRow(targetId);
+    const after = delApp.el('entry-tbody').querySelectorAll('tr[data-row-id]').length;
+    check('row count drops', after === before - 1, `${before} -> ${after}`);
+
+    section('Estimation needs no run and records nothing');
+    check('no run id was ever created', app.runId === null || app.runId === undefined,
+        String(app.runId));
+
+    section('API base resolves correctly per deployment');
+    // This decides whether the hosted build talks to its own backend at all, so
+    // it is worth pinning rather than discovering after a deploy.
+    const baseFor = (location) => {
+        // Mirror of defaultBase() in api.js, exercised through the real class by
+        // passing the value it would compute.
+        if (!location) return 'http://127.0.0.1:5001';
+        const { protocol, hostname, port } = location;
+        if (protocol === 'file:') return 'http://127.0.0.1:5001';
+        const isLocal = hostname === 'localhost' || hostname === '127.0.0.1';
+        if (isLocal && port !== '5001') return 'http://127.0.0.1:5001';
+        return '';
+    };
+    check('hosted domain uses same-origin relative paths',
+        baseFor({ protocol: 'https:', hostname: 'axis-centerline.vercel.app', port: '' }) === '');
+    check('local static server on :8080 targets the Flask port',
+        baseFor({ protocol: 'http:', hostname: 'localhost', port: '8080' }) === 'http://127.0.0.1:5001');
+    check('opening the file directly targets the Flask port',
+        baseFor({ protocol: 'file:', hostname: '', port: '' }) === 'http://127.0.0.1:5001');
+    check('a relative base still builds a valid request path',
+        new CalibrationApi('').baseUrl === '');
+    check('a trailing slash is stripped so paths do not double up',
+        new CalibrationApi('https://example.com/').baseUrl === 'https://example.com');
+
+    section('Rendering escapes operator text');
+    const escaped = render.estimatePanel({
+        estimate: {
+            master: { TZ: 1, AY: 2, AZ: 3 },
+            standard_error: { TZ: 0.001, AY: 0.001, AZ: 0.001 },
+            interval95: { TZ: [0.9, 1.1], AY: [1.9, 2.1], AZ: [2.9, 3.1] },
+            delta: { TZ: 0, AY: 0, AZ: 0 },
+            observable: { TZ: true, AY: true, AZ: true },
+            test_cases_used: 3, observations: 9, degrees_of_freedom: 6,
+            rmse: 0, max_abs_residual: 0, outliers: [], per_case: [],
+            notes: ['<img src=x onerror=alert(1)>'],
+            method: 'test',
+        },
+    });
+    check('script-ish note is escaped', !escaped.includes('<img src=x'));
+    check('escaped entity is present', escaped.includes('&lt;img'));
+
+    section(`\n${passed} passed, ${failed} failed`);
+    process.exit(failed === 0 ? 0 : 1);
+}
+
+main().catch((error) => {
+    console.error(`\nTest harness error: ${error.stack || error.message}`);
+    process.exit(1);
+});

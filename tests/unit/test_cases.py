@@ -18,7 +18,7 @@ exact thing rather than approximating it.
 from __future__ import annotations
 
 import copy
-from centerline import VMXFieldCalc
+from src.core.centerline import VMXFieldCalc
 
 
 UM = 1e-3   # 1 micron  = 0.001 mm

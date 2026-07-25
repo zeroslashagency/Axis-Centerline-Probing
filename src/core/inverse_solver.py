@@ -13,7 +13,7 @@ Pure stdlib implementation (no numpy) to match the repo style.
 from __future__ import annotations
 
 from typing import Dict, List, Tuple
-from centerline import VMXFieldCalc, BCCenterlineCalc
+from src.core.centerline import VMXFieldCalc, BCCenterlineCalc
 
 
 # --------------------------------------------------------------------------- #
