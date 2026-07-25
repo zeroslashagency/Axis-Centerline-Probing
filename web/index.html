@@ -10,18 +10,81 @@
 <header>
   <h1>Rotary-Axis Centerline Solver</h1>
   <p class="sub">5-axis machine (X,Y,Z + B,C). Probe a sphere at rotary angles &rarr; find the center of rotation. Runs fully offline in your browser.</p>
+  <p class="sub">Prefer the guided two-phase workflow? <a href="calibrate.html">Open the calibration walkthrough &rarr;</a> (needs the API server on port 5001)</p>
 </header>
 
 <nav class="tabs" id="tabs">
-  <button class="tab active" data-tab="forward">Forward calc</button>
+  <button class="tab active" data-tab="smart">★ Smart Solver</button>
+  <button class="tab" data-tab="forward">Forward calc</button>
   <button class="tab" data-tab="fit">Least-squares fit</button>
   <button class="tab" data-tab="sensitivity">Sensitivity</button>
   <button class="tab" data-tab="inverse">Inverse solver</button>
+  <button class="tab" data-tab="hurco">Hurco Calibrator</button>
+  <button class="tab" data-tab="auto">Auto solver</button>
+  <button class="tab" data-tab="phase1">Phase 1: G-sweep</button>
+  <button class="tab" data-tab="phase2">Phase 2: Refinement</button>
   <button class="tab" data-tab="about">How it works</button>
 </nav>
 
+<!-- ===================== SMART SOLVER (primary) ===================== -->
+<section class="panel active" id="smart">
+  <h2>Smart Solver — find the calibration offset automatically</h2>
+  <p class="hint">Enter the deviations you just probed at each rotary station (A1 at 0°, A2 at −90°, B1 at +90°, and optionally B2 for the final check). The solver predicts the <strong>calibration offset G to dial in</strong>, scores the quality, and finds the nearest of the 12 historical trials. G is an <em>output</em> — you never type it in.</p>
+
+  <div class="ss-layout">
+    <!-- inputs -->
+    <div class="ss-input-card">
+      <h3>Measured deviations (mm)</h3>
+      <div class="ss-fields">
+        <label class="ss-field"><span>A1 <em>0°</em></span><input type="number" id="ss-a1" step="0.001" placeholder="0.40" /></label>
+        <label class="ss-field"><span>A2 <em>−90°</em></span><input type="number" id="ss-a2" step="0.001" placeholder="0.38" /></label>
+        <label class="ss-field"><span>B1 <em>+90°</em></span><input type="number" id="ss-b1" step="0.001" placeholder="0.40" /></label>
+        <label class="ss-field"><span>B2 <em>final</em></span><input type="number" id="ss-b2" step="0.001" placeholder="0.38 (optional)" /></label>
+      </div>
+      <div class="row-btns">
+        <button id="ss-solve">Solve</button>
+        <button id="ss-sample" class="ghost">Load excellent sample (Trial 6)</button>
+      </div>
+      <div id="ss-headline"></div>
+    </div>
+
+    <!-- results -->
+    <div class="ss-result-card">
+      <div id="ss-verdict"></div>
+      <h3 style="margin-top:1.4rem">Quality breakdown</h3>
+      <div id="ss-metrics" class="result-grid"></div>
+      <h3 style="margin-top:1.4rem">Nearest matches</h3>
+      <div id="ss-matches" class="match-list"></div>
+    </div>
+  </div>
+
+  <div class="ss-viz">
+    <h3>Your reading vs the 12 trials</h3>
+    <canvas id="ss-canvas" width="900" height="320"></canvas>
+    <p class="canvas-cap">Each dot is a historical trial plotted as dialed-in G (x) vs average deviation (y); color = quality. Dashed line = fitted model (R²≈0.996). White cross = your reading placed at its predicted G.</p>
+  </div>
+
+  <div class="ss-viz" style="margin-top:1.4rem">
+    <h3>Historical trials — click a row to load it</h3>
+    <table class="ss-table">
+      <thead><tr>
+        <th>Trial</th><th style="text-align:right">G</th><th style="text-align:right">A1</th>
+        <th style="text-align:right">A2</th><th style="text-align:right">B1</th><th style="text-align:right">B2</th><th>Quality</th>
+      </tr></thead>
+      <tbody id="ss-trial-body"></tbody>
+    </table>
+  </div>
+
+  <div class="ss-viz" style="margin-top:1.4rem">
+    <h3>Self-test — prove the solver against all 12 trials</h3>
+    <p class="hint">Feeds each historical trial back in (with G hidden) and checks it recovers that trial's own calibration offset, quality label, and identity. This is the verification that the solver is trustworthy.</p>
+    <button id="ss-selftest">Run self-test</button>
+    <div id="ss-selftest-result" style="margin-top:14px"></div>
+  </div>
+</section>
+
 <!-- ===================== FORWARD ===================== -->
-<section class="panel active" id="forward">
+<section class="panel" id="forward">
   <h2>Forward calculator</h2>
   <p class="hint">Enter the measured values; the centerline offset (the number you type into the control) updates live. Defaults reproduce the source spreadsheet's worked example.</p>
   <div class="model-switch">
@@ -107,6 +170,200 @@
   </div>
 </section>
 
+<!-- ===================== HURCO CALIBRATOR ===================== -->
+<section class="panel" id="hurco">
+  <h2>Hurco Calibrator</h2>
+  <p class="hint">Interactive calibration workflow for Hurco machines. Enter measured sphere positions at four rotation angles (A1 at 0°, A2 at -90°, B1 at +90°, B2 final), adjust calibration offset G, and watch real-time quality indicators to find the optimal match.</p>
+  
+  <div class="hurco-grid">
+    <!-- Left column: Input measurements -->
+    <div class="hurco-inputs">
+      <h3>Machine Coordinates (TZ, AY, AZ)</h3>
+      <div class="hint-small">Enter raw X/Y/Z readings from machine display</div>
+      
+      <div class="measurement-group">
+        <div class="group-header">A1 (0° reference)</div>
+        <label><span>TZ (X)</span><input type="number" id="hurco-a1-x" step="0.001" value="0" class="hurco-input" /></label>
+        <label><span>AY (Y)</span><input type="number" id="hurco-a1-y" step="0.001" value="0" class="hurco-input" /></label>
+        <label><span>AZ (Z)</span><input type="number" id="hurco-a1-z" step="0.001" value="0" class="hurco-input" /></label>
+      </div>
+
+      <div class="measurement-group">
+        <div class="group-header">A2 (-90° rotation)</div>
+        <label><span>TZ (X)</span><input type="number" id="hurco-a2-x" step="0.001" value="0" class="hurco-input" /></label>
+        <label><span>AY (Y)</span><input type="number" id="hurco-a2-y" step="0.001" value="0" class="hurco-input" /></label>
+        <label><span>AZ (Z)</span><input type="number" id="hurco-a2-z" step="0.001" value="0" class="hurco-input" /></label>
+      </div>
+
+      <div class="measurement-group">
+        <div class="group-header">B1 (+90° rotation)</div>
+        <label><span>TZ (X)</span><input type="number" id="hurco-b1-x" step="0.001" value="0" class="hurco-input" /></label>
+        <label><span>AY (Y)</span><input type="number" id="hurco-b1-y" step="0.001" value="0" class="hurco-input" /></label>
+        <label><span>AZ (Z)</span><input type="number" id="hurco-b1-z" step="0.001" value="0" class="hurco-input" /></label>
+      </div>
+
+      <div class="measurement-group">
+        <div class="group-header">B2 (final position)</div>
+        <label><span>TZ (X)</span><input type="number" id="hurco-b2-x" step="0.001" value="0" class="hurco-input" /></label>
+        <label><span>AY (Y)</span><input type="number" id="hurco-b2-y" step="0.001" value="0" class="hurco-input" /></label>
+        <label><span>AZ (Z)</span><input type="number" id="hurco-b2-z" step="0.001" value="0" class="hurco-input" /></label>
+      </div>
+
+      <div class="calibration-control">
+        <h3>Calibration Offset G</h3>
+        <div class="slider-group">
+          <input type="range" id="hurco-g-slider" min="-10" max="10" step="0.01" value="0" class="hurco-slider" />
+          <input type="number" id="hurco-g-value" step="0.01" value="0" class="hurco-number" />
+          <span class="unit">mm</span>
+        </div>
+        <div class="slider-labels">
+          <span>-10</span>
+          <span>0</span>
+          <span>+10</span>
+        </div>
+      </div>
+
+      <div class="hurco-actions">
+        <button id="hurco-load-sample" class="ghost">Load sample data</button>
+        <button id="hurco-reset">Reset all</button>
+      </div>
+    </div>
+
+    <!-- Middle column: Quality indicators -->
+    <div class="hurco-quality">
+      <h3>Live Quality Indicators</h3>
+      
+      <div class="quality-card">
+        <div class="quality-label">Overall Score</div>
+        <div class="quality-value" id="hurco-score">—</div>
+        <div class="quality-bar">
+          <div class="quality-bar-fill" id="hurco-score-bar"></div>
+        </div>
+        <div class="quality-status" id="hurco-score-status">Enter measurements to begin</div>
+      </div>
+
+      <div class="quality-card">
+        <div class="quality-label">Position Variance</div>
+        <div class="quality-value" id="hurco-variance">—</div>
+        <div class="quality-sub">Lower is better (target &lt; 0.005 mm)</div>
+      </div>
+
+      <div class="quality-card">
+        <div class="quality-label">Rotation Match</div>
+        <div class="quality-value" id="hurco-rotation">—</div>
+        <div class="quality-sub">Measures angular consistency</div>
+      </div>
+
+      <div class="quality-card">
+        <div class="quality-label">Symmetry Index</div>
+        <div class="quality-value" id="hurco-symmetry">—</div>
+        <div class="quality-sub">Checks A1/A2 vs B1/B2 balance</div>
+      </div>
+
+      <div class="quality-card">
+        <div class="quality-label">Centerline Stability</div>
+        <div class="quality-value" id="hurco-stability">—</div>
+        <div class="quality-sub">G-offset sensitivity</div>
+      </div>
+    </div>
+
+    <!-- Right column: Nearest match finder -->
+    <div class="hurco-match">
+      <h3>Nearest Match Finder</h3>
+      <div class="hint-small">Real-time comparison with calibration database</div>
+      
+      <div class="match-result" id="hurco-match-result">
+        <div class="match-placeholder">
+          <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="10"/>
+            <path d="M12 6v6l4 2"/>
+          </svg>
+          <p>Waiting for valid measurements...</p>
+        </div>
+      </div>
+
+      <div class="match-list" id="hurco-match-list">
+        <div class="match-header">Top 5 Closest Trials</div>
+        <!-- Populated by JS -->
+      </div>
+
+      <div class="computed-outputs">
+        <h3>Computed Centerline</h3>
+        <div class="output-row">
+          <span class="out-label">X offset</span>
+          <span class="out-value" id="hurco-out-x">—</span>
+          <span class="out-unit">mm</span>
+        </div>
+        <div class="output-row">
+          <span class="out-label">Y offset</span>
+          <span class="out-value" id="hurco-out-y">—</span>
+          <span class="out-unit">mm</span>
+        </div>
+        <div class="output-row">
+          <span class="out-label">Z offset</span>
+          <span class="out-value" id="hurco-out-z">—</span>
+          <span class="out-unit">mm</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="hurco-viz">
+    <h3>3D Position Visualization</h3>
+    <canvas id="hurco-canvas" width="600" height="400"></canvas>
+    <div class="viz-controls">
+      <label><input type="checkbox" id="hurco-show-path" checked /> Show rotation path</label>
+      <label><input type="checkbox" id="hurco-show-center" checked /> Show centerline</label>
+      <label><input type="checkbox" id="hurco-show-errors" /> Show error vectors</label>
+    </div>
+  </div>
+</section>
+
+<!-- ===================== AUTO SOLVER ===================== -->
+<section class="panel" id="auto">
+  <h2>Autonomous Test Solver</h2>
+  <p class="hint">Enter 3-4 test measurements. The system calculates centerline offset, evaluates quality metrics, finds the nearest historical match, and suggests optimal calibration based on 12 trials from production data.</p>
+  
+  <div class="cols">
+    <div class="inputs">
+      <h3>Test Measurements</h3>
+      <p class="hint">Enter values for A1, A2, B1, and optionally B2 (space or comma separated)</p>
+      <textarea id="auto-input" rows="3" placeholder="0.4  0.38  0.4  0.38" spellcheck="false">0.4  0.38  0.4  0.38</textarea>
+      <label>Calibration offset G (mm) <input type="number" id="auto-g" step="0.01" value="0.4" /></label>
+      <button id="auto-solve">Analyze</button>
+      <button id="auto-sample" class="ghost">Load sample</button>
+      
+      <div id="auto-quality" class="result-grid" style="margin-top: 1rem;"></div>
+    </div>
+    
+    <div class="outputs">
+      <h3>Analysis Results</h3>
+      <div id="auto-result"></div>
+    </div>
+  </div>
+
+  <!-- Quality Gauges -->
+  <div style="margin-top: 2rem;">
+    <h3>Quality Metrics Dashboard</h3>
+    <canvas id="quality-gauges" width="900" height="200"></canvas>
+    <p class="canvas-cap">Real-time quality assessment: Variance (measurement spread) · Rotation Match (A2 vs B1 consistency) · Symmetry (diagonal pairing)</p>
+  </div>
+
+  <!-- Historical Trial Comparison -->
+  <div style="margin-top: 2rem;">
+    <h3>Historical Trial Comparison</h3>
+    <canvas id="trial-comparison" width="900" height="320"></canvas>
+    <p class="canvas-cap">Your current measurement compared against 12 historical calibration trials · Trial 6 (G=0.4mm) was optimal</p>
+  </div>
+
+  <!-- Centerline Offset Trend -->
+  <div style="margin-top: 2rem;">
+    <h3>Centerline Offset Trend</h3>
+    <canvas id="offset-trend" width="900" height="280"></canvas>
+    <p class="canvas-cap">Evolution of centerline offset across trials · Zero line indicates perfect alignment · Points colored by quality (green=excellent, yellow=good, red=poor)</p>
+  </div>
+</section>
+
 <!-- ===================== ABOUT ===================== -->
 <section class="panel" id="about">
   <h2>How it works</h2>
@@ -125,6 +382,138 @@
   </div>
 </section>
 
+<!-- ===================== PHASE 1: G-SWEEP ===================== -->
+<section class="panel" id="phase1">
+  <h2>Phase 1 — G-offset sweep</h2>
+  <p class="hint">Hold the CNC master data (TZ, AY, AZ) fixed, then step the fixture offset G across a range. For each G you probe A1/A2/B1/B2 and the solver records centerline <code>(B1 &minus; A2)/2</code>. The G whose centerline sits closest to 0.000&nbsp;mm wins and carries into Phase&nbsp;2. Requires the API server on port 5001.</p>
+
+  <div id="phase1-status" class="status" style="display:none"></div>
+
+  <h3>Baseline master data (fixed during the sweep)</h3>
+  <div class="grid">
+    <label>TZ (mm)<input type="number" id="phase1-baseline-tz" step="0.001" value="607.681" /></label>
+    <label>AY (mm)<input type="number" id="phase1-baseline-ay" step="0.001" value="280.405" /></label>
+    <label>AZ (mm)<input type="number" id="phase1-baseline-az" step="0.001" value="407.518" /></label>
+  </div>
+
+  <h3>Sweep range</h3>
+  <div class="grid">
+    <label>G start (mm)<input type="number" id="phase1-g-start" step="0.001" value="0.0" /></label>
+    <label>G end (mm)<input type="number" id="phase1-g-end" step="0.001" value="1.0" /></label>
+    <label>G step (mm)<input type="number" id="phase1-g-step" step="0.001" value="0.1" /></label>
+  </div>
+  <div class="row-btns">
+    <button id="phase1-configure-btn">Configure sweep</button>
+  </div>
+  <p class="hint" id="phase1-sweep-info"></p>
+
+  <div id="phase1-trial-section" style="display:none">
+    <h3>Trial table &mdash; probe each G, then record</h3>
+    <table class="tbl">
+      <thead>
+        <tr>
+          <th>#</th><th>G</th><th>A1 0&deg;</th><th>A2 &minus;90&deg;</th><th>B1 +90&deg;</th><th>B2 final</th>
+          <th>Centerline</th><th>Variance</th><th>Quality</th><th></th>
+        </tr>
+      </thead>
+      <tbody id="phase1-trial-table-body"></tbody>
+    </table>
+  </div>
+
+  <div id="phase1-analyze-section" style="display:none">
+    <div class="row-btns">
+      <button id="phase1-analyze-btn">Analyze sweep</button>
+    </div>
+  </div>
+
+  <div id="phase1-analysis-results"></div>
+
+  <div id="phase1-optimal-section" style="display:none">
+    <h3>Select the optimal G</h3>
+    <p>Recommended: <strong id="phase1-optimal-g-display">&mdash;</strong> mm</p>
+    <div class="grid">
+      <label>G to lock in (mm)<input type="number" id="phase1-optimal-g-input" step="0.001" /></label>
+    </div>
+    <div class="row-btns">
+      <button id="phase1-select-optimal-btn">Lock in this G</button>
+    </div>
+  </div>
+
+  <div id="phase1-complete-section" style="display:none">
+    <h3>Phase 1 complete</h3>
+    <p>Optimal G = <strong id="phase1-final-optimal-g">&mdash;</strong> mm</p>
+    <div class="row-btns">
+      <button id="phase1-proceed-phase2-btn">Proceed to Phase 2 &rarr;</button>
+    </div>
+  </div>
+</section>
+
+<!-- ===================== PHASE 2: REFINEMENT ===================== -->
+<section class="panel" id="phase2">
+  <h2>Phase 2 — TZ/AY/AZ refinement</h2>
+  <p class="hint">Now G is frozen at the Phase&nbsp;1 winner and the CNC master data becomes the thing you move. Each round: apply TZ/AY/AZ, re-probe A1/A2/B1/B2, and the solver returns the next suggested &Delta;. Converged when A1&asymp;A2&asymp;B1&asymp;B2&asymp;G, |A2&minus;B1|&nbsp;&le;&nbsp;0.02&nbsp;mm and centerline&nbsp;&le;&nbsp;0.01&nbsp;mm.</p>
+
+  <div id="phase2-status" class="status" style="display:none"></div>
+
+  <h3>Session setup</h3>
+  <div class="grid">
+    <label>Optimal G from Phase 1 (mm)<input type="number" id="phase2-optimal-g" step="0.001" /></label>
+    <label>Max iterations<input type="number" id="phase2-max-iterations" step="1" value="10" /></label>
+    <label>Convergence threshold (mm)<input type="number" id="phase2-threshold" step="0.001" value="0.01" /></label>
+  </div>
+  <div class="grid">
+    <label>Initial TZ (mm)<input type="number" id="phase2-initial-tz" step="0.001" value="607.610" /></label>
+    <label>Initial AY (mm)<input type="number" id="phase2-initial-ay" step="0.001" value="280.400" /></label>
+    <label>Initial AZ (mm)<input type="number" id="phase2-initial-az" step="0.001" value="407.660" /></label>
+  </div>
+  <div class="row-btns">
+    <button id="phase2-configure-btn">Configure refinement</button>
+  </div>
+  <p class="hint" id="phase2-refinement-info"></p>
+
+  <div id="phase2-measurement-section" style="display:none">
+    <h3>Current master data on the control</h3>
+    <div class="grid">
+      <label>TZ (mm)<input type="number" id="phase2-current-tz" step="0.001" /></label>
+      <label>AY (mm)<input type="number" id="phase2-current-ay" step="0.001" /></label>
+      <label>AZ (mm)<input type="number" id="phase2-current-az" step="0.001" /></label>
+    </div>
+
+    <h3>Probe readings at this setting</h3>
+    <div class="grid">
+      <label>A1 <em>0&deg;</em><input type="number" id="phase2-A1" step="0.001" placeholder="0.98" /></label>
+      <label>A2 <em>&minus;90&deg;</em><input type="number" id="phase2-A2" step="0.001" placeholder="1.00" /></label>
+      <label>B1 <em>+90&deg;</em><input type="number" id="phase2-B1" step="0.001" placeholder="1.00" /></label>
+      <label>B2 <em>final</em><input type="number" id="phase2-B2" step="0.001" placeholder="1.01" /></label>
+    </div>
+    <div class="row-btns">
+      <button id="phase2-analyze-btn">Analyze (no record)</button>
+      <button id="phase2-iterate-btn">Record iteration</button>
+      <button id="phase2-auto-loop-btn" class="ghost">Autonomous loop</button>
+    </div>
+  </div>
+
+  <div id="phase2-analysis-results" style="display:none"></div>
+
+  <div id="phase2-iteration-section" style="display:none">
+    <h3>Iteration history</h3>
+    <table class="tbl">
+      <thead>
+        <tr><th>#</th><th>Centerline / quality</th><th>Variance</th><th>Converged</th><th>Notes</th></tr>
+      </thead>
+      <tbody id="phase2-iteration-table-body"></tbody>
+    </table>
+  </div>
+
+  <div id="phase2-finalize-section" style="display:none">
+    <div class="row-btns">
+      <button id="phase2-finalize-btn">Finalize calibration</button>
+    </div>
+  </div>
+
+  <div id="phase2-final-results" style="display:none"></div>
+</section>
+
 <footer>
   <span>Offline &middot; no server, no dependencies &middot; MIT</span>
 </footer>
@@ -132,6 +521,15 @@
 <script src="js/centerline.js"></script>
 <script src="js/fit.js"></script>
 <script src="js/inverse.js"></script>
+<script src="js/hurco.js"></script>
+<script src="js/visualization.js"></script>
+<script src="js/autoSolver.js"></script>
+<script src="js/smartSolver.js"></script>
+<script src="js/smartSelfTest.js"></script>
 <script src="js/app.js"></script>
+<script src="js/smartSolverUI.js"></script>
+<script src="js/phaseAPI.js"></script>
+<script src="js/phase1_gsweep.js"></script>
+<script src="js/phase2_refinement.js"></script>
 </body>
 </html>

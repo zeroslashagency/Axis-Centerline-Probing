@@ -1,0 +1,739 @@
+{
+  "metadata": {
+    "title": "For 4th Axis - rotary on x axis",
+    "source_file": "Centerline_Hurco 4th AXIS.xlsx",
+    "sheet_name": "Sheet1",
+    "analysis_date": "2026-07-24",
+    "total_trials": 12,
+    "description": "Manual 4-axis rotary centerline calibration record for Hurco CNC machine"
+  },
+  "parameters": {
+    "TZ": {
+      "code": "TZ",
+      "description": "PART KINEMATICS Z REFERENCE",
+      "unit": "mm",
+      "nominal_value": 607.681,
+      "range": {
+        "min": 607.61,
+        "max": 607.681
+      },
+      "variance": 0.071
+    },
+    "AY": {
+      "code": "AY",
+      "description": "ROTARY CENTERLINE Y",
+      "unit": "mm",
+      "nominal_value": 280.405,
+      "range": {
+        "min": 280.39,
+        "max": 280.405
+      },
+      "variance": 0.015
+    },
+    "AZ": {
+      "code": "AZ",
+      "description": "ROTARY CENTERLINE Z",
+      "unit": "mm",
+      "nominal_value": 407.518,
+      "range": {
+        "min": 407.518,
+        "max": 407.69
+      },
+      "variance": 0.172
+    }
+  },
+  "measurement_protocol": {
+    "measurement_points": 4,
+    "point_names": [
+      "A1",
+      "A2",
+      "B1",
+      "B2"
+    ],
+    "rotation_angles": {
+      "A1": "Initial/Reference position",
+      "A2": "-90 degrees",
+      "B1": "+90 degrees",
+      "B2": "Final/Verification position"
+    },
+    "quality_criteria": {
+      "variance_threshold": 0.05,
+      "rotation_match_threshold": 0.02,
+      "symmetry_threshold": 0.05
+    }
+  },
+  "trials": [
+    {
+      "trial_number": 1,
+      "date": "2014-02-14 00:00:00",
+      "rows": {
+        "header": 3,
+        "tz": 4,
+        "ay": 5,
+        "az": 6,
+        "bottom": 7
+      },
+      "input": {
+        "calibration_offset_G": 0
+      },
+      "measurements": {
+        "A1": 0,
+        "A2": 0.15,
+        "B1": 0.13,
+        "B2": 0,
+        "average": 0.07,
+        "variance": 0.15,
+        "a2_b1_difference": 0.02,
+        "symmetry_difference": 0.28
+      },
+      "outputs": {
+        "TZ": 607.681,
+        "AY": 280.405,
+        "AZ": 407.518
+      },
+      "differences": {
+        "TZ": null,
+        "AY": null,
+        "AZ": null,
+        "TZ_formula": null,
+        "AY_formula": null,
+        "AZ_formula": null
+      },
+      "incremental_adjustments": {
+        "TZ": null,
+        "AY": null,
+        "AZ": null
+      },
+      "cumulative_targets": {
+        "TZ": null,
+        "AY": null,
+        "AZ": null,
+        "TZ_formula": null,
+        "AY_formula": null,
+        "AZ_formula": null
+      },
+      "quality_assessment": {
+        "variance_acceptable": false,
+        "rotation_match_acceptable": true,
+        "symmetry_acceptable": false,
+        "overall_quality": "poor"
+      }
+    },
+    {
+      "trial_number": 2,
+      "date": "2014-02-14 00:00:00",
+      "rows": {
+        "header": 9,
+        "tz": 10,
+        "ay": 11,
+        "az": 12,
+        "bottom": 13
+      },
+      "input": {
+        "calibration_offset_G": 0
+      },
+      "measurements": {
+        "A1": 0,
+        "A2": 0.16,
+        "B1": 0.13,
+        "B2": 0.02,
+        "average": 0.0775,
+        "variance": 0.16,
+        "a2_b1_difference": 0.03,
+        "symmetry_difference": 0.27
+      },
+      "outputs": {
+        "TZ": 607.681,
+        "AY": 280.405,
+        "AZ": 407.668
+      },
+      "differences": {
+        "TZ": null,
+        "AY": null,
+        "AZ": null,
+        "TZ_formula": "=J10-J4",
+        "AY_formula": "=J11-J5",
+        "AZ_formula": "=J12-J6"
+      },
+      "incremental_adjustments": {
+        "TZ": null,
+        "AY": null,
+        "AZ": null
+      },
+      "cumulative_targets": {
+        "TZ": null,
+        "AY": null,
+        "AZ": null,
+        "TZ_formula": null,
+        "AY_formula": null,
+        "AZ_formula": null
+      },
+      "quality_assessment": {
+        "variance_acceptable": false,
+        "rotation_match_acceptable": false,
+        "symmetry_acceptable": false,
+        "overall_quality": "poor"
+      }
+    },
+    {
+      "trial_number": 3,
+      "date": "2014-02-14 00:00:00",
+      "rows": {
+        "header": 15,
+        "tz": 16,
+        "ay": 17,
+        "az": 18,
+        "bottom": 19
+      },
+      "input": {
+        "calibration_offset_G": 0.1
+      },
+      "measurements": {
+        "A1": 0.09,
+        "A2": 0.15,
+        "B1": 0.13,
+        "B2": 0.13,
+        "average": 0.125,
+        "variance": 0.06,
+        "a2_b1_difference": 0.02,
+        "symmetry_difference": 0.06
+      },
+      "outputs": {
+        "TZ": 607.681,
+        "AY": 280.39,
+        "AZ": 407.668
+      },
+      "differences": {
+        "TZ": null,
+        "AY": null,
+        "AZ": null,
+        "TZ_formula": "=J16-J10",
+        "AY_formula": "=J17-J11",
+        "AZ_formula": "=J18-J12"
+      },
+      "incremental_adjustments": {
+        "TZ": 0,
+        "AY": 0,
+        "AZ": 0
+      },
+      "cumulative_targets": {
+        "TZ": 607.681,
+        "AY": 280.39,
+        "AZ": 407.668,
+        "TZ_formula": null,
+        "AY_formula": null,
+        "AZ_formula": null
+      },
+      "quality_assessment": {
+        "variance_acceptable": false,
+        "rotation_match_acceptable": true,
+        "symmetry_acceptable": false,
+        "overall_quality": "fair"
+      }
+    },
+    {
+      "trial_number": 4,
+      "date": "2014-02-15 00:00:00",
+      "rows": {
+        "header": 21,
+        "tz": 22,
+        "ay": 23,
+        "az": 24,
+        "bottom": 25
+      },
+      "input": {
+        "calibration_offset_G": 0.2
+      },
+      "measurements": {
+        "A1": 0.21,
+        "A2": 0.16,
+        "B1": 0.18,
+        "B2": 0.25,
+        "average": 0.2,
+        "variance": 0.09,
+        "a2_b1_difference": 0.02,
+        "symmetry_difference": 0.12
+      },
+      "outputs": {
+        "TZ": 607.681,
+        "AY": 280.39,
+        "AZ": 407.688
+      },
+      "differences": {
+        "TZ": null,
+        "AY": null,
+        "AZ": null,
+        "TZ_formula": "=J22-J16",
+        "AY_formula": "=J23-J17",
+        "AZ_formula": "=J24-J18"
+      },
+      "incremental_adjustments": {
+        "TZ": 0.05,
+        "AY": 0.05,
+        "AZ": 0.05
+      },
+      "cumulative_targets": {
+        "TZ": null,
+        "AY": null,
+        "AZ": null,
+        "TZ_formula": "=P16+0.05",
+        "AY_formula": "=P17+0.05",
+        "AZ_formula": "=P18+0.05"
+      },
+      "quality_assessment": {
+        "variance_acceptable": false,
+        "rotation_match_acceptable": true,
+        "symmetry_acceptable": false,
+        "overall_quality": "fair"
+      }
+    },
+    {
+      "trial_number": 5,
+      "date": "2014-02-15 00:00:00",
+      "rows": {
+        "header": 27,
+        "tz": 28,
+        "ay": 29,
+        "az": 30,
+        "bottom": 31
+      },
+      "input": {
+        "calibration_offset_G": 0.3
+      },
+      "measurements": {
+        "A1": 0.28,
+        "A2": 0.28,
+        "B1": 0.3,
+        "B2": 0.34,
+        "average": 0.3,
+        "variance": 0.06,
+        "a2_b1_difference": 0.02,
+        "symmetry_difference": 0.04
+      },
+      "outputs": {
+        "TZ": 607.661,
+        "AY": 280.39,
+        "AZ": 407.668
+      },
+      "differences": {
+        "TZ": null,
+        "AY": null,
+        "AZ": null,
+        "TZ_formula": "=J28-J22",
+        "AY_formula": "=J29-J23",
+        "AZ_formula": "=J30-J24"
+      },
+      "incremental_adjustments": {
+        "TZ": 0.1,
+        "AY": 0.1,
+        "AZ": null
+      },
+      "cumulative_targets": {
+        "TZ": null,
+        "AY": null,
+        "AZ": null,
+        "TZ_formula": "=P17+0.1",
+        "AY_formula": "=P18+0.1",
+        "AZ_formula": null
+      },
+      "quality_assessment": {
+        "variance_acceptable": false,
+        "rotation_match_acceptable": true,
+        "symmetry_acceptable": true,
+        "overall_quality": "fair"
+      }
+    },
+    {
+      "trial_number": 6,
+      "date": "2014-02-15 00:00:00",
+      "rows": {
+        "header": 33,
+        "tz": 34,
+        "ay": 35,
+        "az": 36,
+        "bottom": 37
+      },
+      "input": {
+        "calibration_offset_G": 0.4
+      },
+      "measurements": {
+        "A1": 0.4,
+        "A2": 0.38,
+        "B1": 0.4,
+        "B2": 0.38,
+        "average": 0.39,
+        "variance": 0.02,
+        "a2_b1_difference": 0.02,
+        "symmetry_difference": 0.0
+      },
+      "outputs": {
+        "TZ": 607.661,
+        "AY": 280.4,
+        "AZ": 407.668
+      },
+      "differences": {
+        "TZ": null,
+        "AY": null,
+        "AZ": null,
+        "TZ_formula": "=J34-J28",
+        "AY_formula": "=J35-J29",
+        "AZ_formula": "=J36-J30"
+      },
+      "incremental_adjustments": {
+        "TZ": null,
+        "AY": null,
+        "AZ": null
+      },
+      "cumulative_targets": {
+        "TZ": null,
+        "AY": null,
+        "AZ": null,
+        "TZ_formula": "=P23+0.1",
+        "AY_formula": "=P24+0.1",
+        "AZ_formula": "=P25+0.1"
+      },
+      "quality_assessment": {
+        "variance_acceptable": true,
+        "rotation_match_acceptable": false,
+        "symmetry_acceptable": true,
+        "overall_quality": "excellent"
+      }
+    },
+    {
+      "trial_number": 7,
+      "date": "2014-02-16 00:00:00",
+      "rows": {
+        "header": 39,
+        "tz": 40,
+        "ay": 41,
+        "az": 42,
+        "bottom": 43
+      },
+      "input": {
+        "calibration_offset_G": 0.5
+      },
+      "measurements": {
+        "A1": 0.49,
+        "A2": 0.49,
+        "B1": 0.49,
+        "B2": 0.53,
+        "average": 0.5,
+        "variance": 0.04,
+        "a2_b1_difference": 0.0,
+        "symmetry_difference": 0.04
+      },
+      "outputs": {
+        "TZ": 607.64,
+        "AY": 280.4,
+        "AZ": 407.668
+      },
+      "differences": {
+        "TZ": null,
+        "AY": null,
+        "AZ": null,
+        "TZ_formula": "=J40-J34",
+        "AY_formula": "=J41-J35",
+        "AZ_formula": "=J42-J36"
+      },
+      "incremental_adjustments": {
+        "TZ": null,
+        "AY": null,
+        "AZ": null
+      },
+      "cumulative_targets": {
+        "TZ": null,
+        "AY": null,
+        "AZ": null,
+        "TZ_formula": "=P29+0.1",
+        "AY_formula": "=P30+0.1",
+        "AZ_formula": "=P31+0.1"
+      },
+      "quality_assessment": {
+        "variance_acceptable": true,
+        "rotation_match_acceptable": true,
+        "symmetry_acceptable": true,
+        "overall_quality": "good"
+      }
+    },
+    {
+      "trial_number": 8,
+      "date": "2014-02-16 00:00:00",
+      "rows": {
+        "header": 45,
+        "tz": 46,
+        "ay": 47,
+        "az": 48,
+        "bottom": 49
+      },
+      "input": {
+        "calibration_offset_G": 0.6
+      },
+      "measurements": {
+        "A1": 0.61,
+        "A2": 0.57,
+        "B1": 0.56,
+        "B2": 0.65,
+        "average": 0.5975,
+        "variance": 0.09,
+        "a2_b1_difference": 0.01,
+        "symmetry_difference": 0.13
+      },
+      "outputs": {
+        "TZ": 607.64,
+        "AY": 280.4,
+        "AZ": 407.69
+      },
+      "differences": {
+        "TZ": null,
+        "AY": null,
+        "AZ": null,
+        "TZ_formula": "=J46-J40",
+        "AY_formula": "=J47-J41",
+        "AZ_formula": "=J48-J42"
+      },
+      "incremental_adjustments": {
+        "TZ": null,
+        "AY": null,
+        "AZ": null
+      },
+      "cumulative_targets": {
+        "TZ": null,
+        "AY": null,
+        "AZ": null,
+        "TZ_formula": null,
+        "AY_formula": null,
+        "AZ_formula": null
+      },
+      "quality_assessment": {
+        "variance_acceptable": false,
+        "rotation_match_acceptable": true,
+        "symmetry_acceptable": false,
+        "overall_quality": "fair"
+      }
+    },
+    {
+      "trial_number": 9,
+      "date": "2014-02-16 00:00:00",
+      "rows": {
+        "header": 51,
+        "tz": 52,
+        "ay": 53,
+        "az": 54,
+        "bottom": 55
+      },
+      "input": {
+        "calibration_offset_G": 0.7
+      },
+      "measurements": {
+        "A1": 0.7,
+        "A2": 0.69,
+        "B1": 0.69,
+        "B2": 0.72,
+        "average": 0.7,
+        "variance": 0.03,
+        "a2_b1_difference": 0.0,
+        "symmetry_difference": 0.04
+      },
+      "outputs": {
+        "TZ": 607.64,
+        "AY": 280.4,
+        "AZ": 407.67
+      },
+      "differences": {
+        "TZ": null,
+        "AY": null,
+        "AZ": null,
+        "TZ_formula": "=J52-J46",
+        "AY_formula": "=J53-J47",
+        "AZ_formula": "=J54-J48"
+      },
+      "incremental_adjustments": {
+        "TZ": null,
+        "AY": null,
+        "AZ": null
+      },
+      "cumulative_targets": {
+        "TZ": null,
+        "AY": null,
+        "AZ": null,
+        "TZ_formula": null,
+        "AY_formula": null,
+        "AZ_formula": null
+      },
+      "quality_assessment": {
+        "variance_acceptable": true,
+        "rotation_match_acceptable": true,
+        "symmetry_acceptable": true,
+        "overall_quality": "good"
+      }
+    },
+    {
+      "trial_number": 10,
+      "date": "2014-02-16 00:00:00",
+      "rows": {
+        "header": 57,
+        "tz": 58,
+        "ay": 59,
+        "az": 60,
+        "bottom": 61
+      },
+      "input": {
+        "calibration_offset_G": 0.8
+      },
+      "measurements": {
+        "A1": 0.8,
+        "A2": 0.79,
+        "B1": 0.79,
+        "B2": 0.83,
+        "average": 0.8025,
+        "variance": 0.04,
+        "a2_b1_difference": 0.0,
+        "symmetry_difference": 0.05
+      },
+      "outputs": {
+        "TZ": 607.64,
+        "AY": 280.4,
+        "AZ": 407.67
+      },
+      "differences": {
+        "TZ": null,
+        "AY": null,
+        "AZ": null,
+        "TZ_formula": "=J58-J52",
+        "AY_formula": "=J59-J53",
+        "AZ_formula": "=J60-J54"
+      },
+      "incremental_adjustments": {
+        "TZ": null,
+        "AY": null,
+        "AZ": null
+      },
+      "cumulative_targets": {
+        "TZ": null,
+        "AY": null,
+        "AZ": null,
+        "TZ_formula": null,
+        "AY_formula": null,
+        "AZ_formula": null
+      },
+      "quality_assessment": {
+        "variance_acceptable": true,
+        "rotation_match_acceptable": true,
+        "symmetry_acceptable": true,
+        "overall_quality": "good"
+      }
+    },
+    {
+      "trial_number": 11,
+      "date": "2014-02-17 00:00:00",
+      "rows": {
+        "header": 63,
+        "tz": 64,
+        "ay": 65,
+        "az": 66,
+        "bottom": 67
+      },
+      "input": {
+        "calibration_offset_G": 0.9
+      },
+      "measurements": {
+        "A1": 0.9,
+        "A2": 0.89,
+        "B1": 0.89,
+        "B2": 0.93,
+        "average": 0.9025,
+        "variance": 0.04,
+        "a2_b1_difference": 0.0,
+        "symmetry_difference": 0.05
+      },
+      "outputs": {
+        "TZ": 607.61,
+        "AY": 280.4,
+        "AZ": 407.67
+      },
+      "differences": {
+        "TZ": null,
+        "AY": null,
+        "AZ": null,
+        "TZ_formula": "=J64-J58",
+        "AY_formula": "=J65-J59",
+        "AZ_formula": "=J66-J60"
+      },
+      "incremental_adjustments": {
+        "TZ": null,
+        "AY": null,
+        "AZ": null
+      },
+      "cumulative_targets": {
+        "TZ": null,
+        "AY": null,
+        "AZ": null,
+        "TZ_formula": null,
+        "AY_formula": null,
+        "AZ_formula": null
+      },
+      "quality_assessment": {
+        "variance_acceptable": true,
+        "rotation_match_acceptable": true,
+        "symmetry_acceptable": false,
+        "overall_quality": "good"
+      }
+    },
+    {
+      "trial_number": 12,
+      "date": "2014-02-17 00:00:00",
+      "rows": {
+        "header": 69,
+        "tz": 70,
+        "ay": 71,
+        "az": 72,
+        "bottom": 73
+      },
+      "input": {
+        "calibration_offset_G": 1
+      },
+      "measurements": {
+        "A1": 0.98,
+        "A2": 1,
+        "B1": 1,
+        "B2": 1.01,
+        "average": 0.9975,
+        "variance": 0.03,
+        "a2_b1_difference": 0,
+        "symmetry_difference": 0.01
+      },
+      "outputs": {
+        "TZ": 607.61,
+        "AY": 280.4,
+        "AZ": 407.66
+      },
+      "differences": {
+        "TZ": null,
+        "AY": null,
+        "AZ": null,
+        "TZ_formula": "=J70-J64",
+        "AY_formula": "=J71-J65",
+        "AZ_formula": "=J72-J66"
+      },
+      "incremental_adjustments": {
+        "TZ": null,
+        "AY": null,
+        "AZ": null
+      },
+      "cumulative_targets": {
+        "TZ": null,
+        "AY": null,
+        "AZ": null,
+        "TZ_formula": null,
+        "AY_formula": null,
+        "AZ_formula": null
+      },
+      "quality_assessment": {
+        "variance_acceptable": true,
+        "rotation_match_acceptable": true,
+        "symmetry_acceptable": true,
+        "overall_quality": "good"
+      }
+    }
+  ]
+}

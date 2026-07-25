@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html>
+<head><title>Visualization Test</title></head>
+<body>
+<h2>Quality Gauges Test</h2>
+<canvas id=test-gauges width=900 height=200></canvas>
+<h2>Trial Comparison Test</h2>
+<canvas id=test-comparison width=900 height=320></canvas>
+<h2>Offset Trend Test</h2>
+<canvas id=test-trend width=900 height=280></canvas>
+
+<script src=web/js/visualization.js></script>
+<script>
+// Test with sample data
+var testData = {A1: 0.40, A2: 0.38, B1: 0.40, B2: 0.38};
+var Viz = window.Visualization;
+
+console.log('Testing visualizations...');
+console.log('Quality metrics:', Viz.calculateQualityMetrics(testData));
+
+Viz.renderQualityGauges('test-gauges', testData);
+Viz.renderTrialComparison('test-comparison', testData, 0.4);
+Viz.renderOffsetTrend('test-trend', 0.01, 0.4);
+
+console.log('All visualizations rendered successfully!');
+</script>
+</body>
+</html>

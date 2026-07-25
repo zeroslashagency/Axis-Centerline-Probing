@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Test Validator - Hurco 12 Trials</title>
+<style>
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 20px;
+    background: #f5f5f5;
+  }
+  
+  h1 {
+    color: #333;
+    border-bottom: 3px solid #007bff;
+    padding-bottom: 10px;
+  }
+  
+  .controls {
+    background: white;
+    padding: 20px;
+    border-radius: 8px;
+    margin-bottom: 20px;
+    box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+  }
+  
+  button {
+    background: #007bff;
+    color: white;
+    border: none;
+    padding: 12px 24px;
+    font-size: 16px;
+    border-radius: 6px;
+    cursor: pointer;
+    margin-right: 10px;
+  }
+  
+  button:hover {
+    background: #0056b3;
+  }
+  
+  button.secondary {
+    background: #6c757d;
+  }
+  
+  button.secondary:hover {
+    background: #545b62;
+  }
+  
+  .test-report {
+    background: white;
+    padding: 30px;
+    border-radius: 8px;
+    box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+  }
+  
+  .test-report h2 {
+    margin-top: 0;
+    color: #007bff;
+  }
+  
+  .timestamp {
+    color: #666;
+    font-size: 14px;
+    font-style: italic;
+  }
+  
+  .summary {
+    background: #f8f9fa;
+    padding: 20px;
+    border-radius: 6px;
+    margin: 20px 0;
+  }
+  
+  .summary h3 {
+    margin-top: 0;
+    color: #495057;
+  }
+  
+  .summary-table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+  
+  .summary-table td {
+    padding: 8px 12px;
+    border-bottom: 1px solid #dee2e6;
+  }
+  
+  .summary-table td:first-child {
+    font-weight: 600;
+    width: 50%;
+  }
+  
+  .summary-table td:last-child {
+    text-align: right;
+  }
+  
+  .pass {
+    color: #28a745;
+    font-weight: bold;
+  }
+  
+  .fail {
+    color: #dc3545;
+    font-weight: bold;
+  }
+  
+  .trials {
+    margin-top: 30px;
+  }
+  
+  .trial-result {
+    border: 2px solid #dee2e6;
+    border-radius: 6px;
+    padding: 20px;
+    margin-bottom: 20px;
+    background: #fff;
+  }
+  
+  .trial-result.pass {
+    border-left: 6px solid #28a745;
+  }
+  
+  .trial-result.fail {
+    border-left: 6px solid #dc3545;
+  }
+  
+  .trial-result h4 {
+    margin-top: 0;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  
+  .status {
+    font-size: 14px;
+    padding: 4px 12px;
+    border-radius: 4px;
+    font-weight: bold;
+  }
+  
+  .status.pass {
+    background: #d4edda;
+    color: #155724;
+  }
+  
+  .status.fail {
+    background: #f8d7da;
+    color: #721c24;
+  }
+  
+  .test-section {
+    margin: 15px 0;
+    padding: 15px;
+    background: #f8f9fa;
+    border-radius: 4px;
+  }
+  
+  .test-section h5 {
+    margin: 0 0 10px 0;
+    color: #495057;
+  }
+  
+  .details-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px;
+  }
+  
+  .details-table td {
+    padding: 6px 10px;
+    border-bottom: 1px solid #dee2e6;
+  }
+  
+  .details-table tr.pass {
+    background: #d4edda;
+  }
+  
+  .details-table tr.fail {
+    background: #f8d7da;
+  }
+  
+  #console-output {
+    background: #1e1e1e;
+    color: #d4d4d4;
+    padding: 20px;
+    border-radius: 6px;
+    font-family: 'Courier New', monospace;
+    font-size: 13px;
+    white-space: pre-wrap;
+    overflow-x: auto;
+    max-height: 600px;
+    overflow-y: auto;
+  }
+  
+  .loading {
+    text-align: center;
+    padding: 40px;
+    color: #666;
+    font-size: 18px;
+  }
+  
+  .error {
+    background: #f8d7da;
+    color: #721c24;
+    padding: 20px;
+    border-radius: 6px;
+    border: 1px solid #f5c6cb;
+  }
+</style>
+</head>
+<body>
+  <h1>🧪 Test Validator — Hurco 12 Calibration Trials</h1>
+  
+  <div class="controls">
+    <button id="run-tests">Run All Tests</button>
+    <button id="show-console" class="secondary">Show Console Report</button>
+    <button id="download-json" class="secondary">Download JSON Results</button>
+  </div>
+  
+  <div id="loading" class="loading" style="display: none;">
+    Running validation tests...
+  </div>
+  
+  <div id="results"></div>
+  
+  <script src="js/centerline.js"></script>
+  <script src="js/testValidator.js"></script>
+  <script>
+    let testResults = null;
+    let validator = null;
+    
+    // Load trial data and initialize validator
+    fetch('../data/samples/hurco_trials.json')
+      .then(response => response.json())
+      .then(data => {
+        validator = new TestValidator(data);
+        console.log('Validator initialized with', data.trials.length, 'trials');
+        document.getElementById('run-tests').disabled = false;
+      })
+      .catch(error => {
+        document.getElementById('results').innerHTML = `
+          <div class="error">
+            <h3>Error loading trial data</h3>
+            <p>${error.message}</p>
+            <p>Make sure <code>data/samples/hurco_trials.json</code> exists and the page is served from the repo root.</p>
+          </div>
+        `;
+      });
+    
+    // Run tests button
+    document.getElementById('run-tests').addEventListener('click', function() {
+      if (!validator) {
+        alert('Validator not initialized. Please reload the page.');
+        return;
+      }
+      
+      document.getElementById('loading').style.display = 'block';
+      document.getElementById('results').innerHTML = '';
+      
+      // Run tests with slight delay to show loading state
+      setTimeout(() => {
+        try {
+          testResults = validator.runAll();
+          console.log('Test results:', testResults);
+          
+          // Generate and display HTML report
+          const htmlReport = validator.generateHTMLReport(testResults);
+          document.getElementById('results').innerHTML = htmlReport;
+          document.getElementById('loading').style.display = 'none';
+          
+          // Enable other buttons
+          document.getElementById('show-console').disabled = false;
+          document.getElementById('download-json').disabled = false;
+          
+        } catch (error) {
+          document.getElementById('loading').style.display = 'none';
+          document.getElementById('results').innerHTML = `
+            <div class="error">
+              <h3>Error running tests</h3>
+              <p>${error.message}</p>
+              <pre>${error.stack}</pre>
+            </div>
+          `;
+        }
+      }, 100);
+    });
+    
+    // Show console report
+    document.getElementById('show-console').addEventListener('click', function() {
+      if (!testResults) {
+        alert('Run tests first');
+        return;
+      }
+      
+      const textReport = validator.generateTextReport(testResults);
+      document.getElementById('results').innerHTML = `
+        <div class="test-report">
+          <h2>Console Report</h2>
+          <button onclick="document.getElementById('run-tests').click()" class="secondary">Back to HTML Report</button>
+          <div id="console-output">${textReport}</div>
+        </div>
+      `;
+    });
+    
+    // Download JSON results
+    document.getElementById('download-json').addEventListener('click', function() {
+      if (!testResults) {
+        alert('Run tests first');
+        return;
+      }
+      
+      const json = JSON.stringify(testResults, null, 2);
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `test-results-${new Date().toISOString().split('T')[0]}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    });
+  </script>
+</body>
+</html>

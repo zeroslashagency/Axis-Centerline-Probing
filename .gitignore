@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# OS
+.DS_Store
+._*
+
+# Editors / agents
+.idea/
+.vscode/
+.omc/
+.firecrawl/
+.claude/
+.agents/
+
+# Large binaries and archives (keep out of git; store externally)
+*.rar
+*.zip
+*.mp4
+
+# Generated output
+data/exports/
+data/runs/
+web/test-results.json
+web/test-report.html
+
+# Verification artefacts (screenshots from the headless-browser check)
+.verify/

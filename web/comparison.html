@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Centerline Comparison Tool</title>
+<link rel="stylesheet" href="comparison.css" />
+</head>
+<body>
+<header>
+  <h1>Centerline Offset Comparison</h1>
+  <p class="sub">Compare multiple test scenarios side-by-side to identify the best calibration offset</p>
+</header>
+
+<main>
+  <section class="controls">
+    <div class="control-row">
+      <label>
+        <span>Model</span>
+        <select id="model-select">
+          <option value="vmx">VMX B-Axis (X, Z)</option>
+          <option value="bc">Full BC (B: X,Z + C: X,Y)</option>
+        </select>
+      </label>
+      <button id="add-scenario" class="primary">+ Add Scenario</button>
+      <button id="calculate-all" class="primary">Calculate & Compare</button>
+      <button id="reset-all" class="ghost">Reset All</button>
+    </div>
+  </section>
+
+  <section id="scenarios-container" class="scenarios">
+    <!-- Scenarios will be dynamically added here -->
+  </section>
+
+  <section id="comparison-results" class="results hidden">
+    <h2>Comparison Results</h2>
+    <div class="results-header">
+      <div class="summary-stats">
+        <div class="stat-card">
+          <span class="stat-label">Scenarios Tested</span>
+          <span class="stat-value" id="total-scenarios">0</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Best Scenario</span>
+          <span class="stat-value" id="best-scenario">—</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Spread (Max-Min)</span>
+          <span class="stat-value" id="spread-value">—</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="table-wrapper">
+      <table id="comparison-table">
+        <thead id="table-head">
+          <!-- Will be dynamically populated -->
+        </thead>
+        <tbody id="table-body">
+          <!-- Will be dynamically populated -->
+        </tbody>
+      </table>
+    </div>
+
+    <div class="recommendation-panel">
+      <h3>🎯 Recommendation</h3>
+      <div id="recommendation-text"></div>
+    </div>
+  </section>
+</main>
+
+<template id="scenario-template">
+  <div class="scenario-card" data-scenario-id="">
+    <div class="scenario-header">
+      <h3 class="scenario-title">Scenario <span class="scenario-num"></span></h3>
+      <div class="scenario-actions">
+        <button class="ghost small toggle-inputs">Collapse</button>
+        <button class="ghost small remove-scenario">Remove</button>
+      </div>
+    </div>
+    <div class="scenario-body">
+      <div class="input-grid">
+        <!-- Inputs will be dynamically populated based on model -->
+      </div>
+    </div>
+    <div class="scenario-result hidden">
+      <div class="result-badge">Not calculated</div>
+    </div>
+  </div>
+</template>
+
+<script src="js/centerline.js"></script>
+<script src="js/comparison.js"></script>
+</body>
+</html>

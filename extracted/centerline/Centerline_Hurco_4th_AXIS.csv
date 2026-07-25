@@ -1,0 +1,73 @@
+,,,,For 4th Axis - rotary on x axis,,,,,,,,,,,
+,,,,,,,,,Master data,,Difference,,,,
+,,,,Trial - 1,2014-02-14 00:00:00,0,0,-90 Rotation,,,,,,,
+,,,,,,,0.15,,607.681,PART KINEMATICS Z REFERENCE,,TZ,,,
+,,,,,,,,,280.405,ROTARY CENTERLINE Y,,AY,,,
+,,,,,,,0.13,+90 Rotation,407.518,ROTARY CENTERLINE Z,,AZ,,,
+,,,,,,,0,,,,,,,,
+,,,,,,,,,,,,,,,
+,,,,Trial - 2,2014-02-14 00:00:00,0,0,-90 Rotation,,,,,,,
+,,,,,,,0.16,,607.681,PART KINEMATICS Z REFERENCE,=J10-J4,TZ,,,
+,,,,,,,,,280.405,ROTARY CENTERLINE Y,=J11-J5,AY,,,
+,,,,,,,0.13,+90 Rotation,407.668,ROTARY CENTERLINE Z,=J12-J6,AZ,,,
+,,,,,,,0.02,,,,,,,,
+,,,,,,,,,,,,,,,
+,,,,Trial - 3,2014-02-14 00:00:00,0.1,0.09,-90 Rotation,,,,,,,
+,,,,,,,0.15,,607.681,PART KINEMATICS Z REFERENCE,=J16-J10,TZ,0,,607.681
+,,,,,,,,,280.39,ROTARY CENTERLINE Y,=J17-J11,AY,0,,280.39
+,,,,,,,0.13,+90 Rotation,407.668,ROTARY CENTERLINE Z,=J18-J12,AZ,0,,407.668
+,,,,,,,0.13,,,,,,,,
+,,,,,,,,,,,,,,,
+,,,,Trial - 4,2014-02-15 00:00:00,0.2,0.21,-90 Rotation,,,,,,,
+,,,,,,,0.16,,607.681,PART KINEMATICS Z REFERENCE,=J22-J16,TZ,0.05,,=P16+0.05
+,,,,,,,,,280.39,ROTARY CENTERLINE Y,=J23-J17,AY,0.05,,=P17+0.05
+,,,,,,,0.18,+90 Rotation,407.688,ROTARY CENTERLINE Z,=J24-J18,AZ,0.05,,=P18+0.05
+,,,,,,,0.25,,,,,,,,
+,,,,,,,,,,,,,,,
+,,,,Trial - 5,2014-02-15 00:00:00,0.3,0.28,-90 Rotation,,,,,0.1,,=P16+0.1
+,,,,,,,0.28,,607.661,PART KINEMATICS Z REFERENCE,=J28-J22,TZ,0.1,,=P17+0.1
+,,,,,,,,,280.39,ROTARY CENTERLINE Y,=J29-J23,AY,0.1,,=P18+0.1
+,,,,,,,0.3,+90 Rotation,407.668,ROTARY CENTERLINE Z,=J30-J24,AZ,,,
+,,,,,,,0.34,,,,,,,,
+,,,,,,,,,,,,,,,
+,,,,Trial - 6,2014-02-15 00:00:00,0.4,0.4,-90 Rotation,,,,,,,
+,,,,,,,0.38,,607.661,PART KINEMATICS Z REFERENCE,=J34-J28,TZ,,,=P23+0.1
+,,,,,,,,,280.4,ROTARY CENTERLINE Y,=J35-J29,AY,,,=P24+0.1
+,,,,,,,0.4,+90 Rotation,407.668,ROTARY CENTERLINE Z,=J36-J30,AZ,,,=P25+0.1
+,,,,,,,0.38,,,,,,,,
+,,,,,,,,,,,,,,,
+,,,,Trial - 7,2014-02-16 00:00:00,0.5,0.49,-90 Rotation,,,,,,,
+,,,,,,,0.49,,607.64,PART KINEMATICS Z REFERENCE,=J40-J34,TZ,,,=P29+0.1
+,,,,,,,,,280.4,ROTARY CENTERLINE Y,=J41-J35,AY,,,=P30+0.1
+,,,,,,,0.49,+90 Rotation,407.668,ROTARY CENTERLINE Z,=J42-J36,AZ,,,=P31+0.1
+,,,,,,,0.53,,,,,,,,
+,,,,,,,,,,,,,,,
+,,,,Trial - 8,2014-02-16 00:00:00,0.6,0.61,-90 Rotation,,,,,,,
+,,,,,,,0.57,,607.64,PART KINEMATICS Z REFERENCE,=J46-J40,TZ,,,
+,,,,,,,,,280.4,ROTARY CENTERLINE Y,=J47-J41,AY,,,
+,,,,,,,0.56,+90 Rotation,407.69,ROTARY CENTERLINE Z,=J48-J42,AZ,,,
+,,,,,,,0.65,,,,,,,,
+,,,,,,,,,,,,,,,
+,,,,Trial - 9,2014-02-16 00:00:00,0.7,0.7,-90 Rotation,,,,,,,
+,,,,,,,0.69,,607.64,PART KINEMATICS Z REFERENCE,=J52-J46,TZ,,,
+,,,,,,,,,280.4,ROTARY CENTERLINE Y,=J53-J47,AY,,,
+,,,,,,,0.69,+90 Rotation,407.67,ROTARY CENTERLINE Z,=J54-J48,AZ,,,
+,,,,,,,0.72,,,,,,,,
+,,,,,,,,,,,,,,,
+,,,,Trial - 10,2014-02-16 00:00:00,0.8,0.8,-90 Rotation,,,,,,,
+,,,,,,,0.79,,607.64,PART KINEMATICS Z REFERENCE,=J58-J52,TZ,,,
+,,,,,,,,,280.4,ROTARY CENTERLINE Y,=J59-J53,AY,,,
+,,,,,,,0.79,+90 Rotation,407.67,ROTARY CENTERLINE Z,=J60-J54,AZ,,,
+,,,,,,,0.83,,,,,,,,
+,,,,,,,,,,,,,,,
+,,,,Trial - 11,2014-02-17 00:00:00,0.9,0.9,-90 Rotation,,,,,,,
+,,,,,,,0.89,,607.61,PART KINEMATICS Z REFERENCE,=J64-J58,TZ,,,
+,,,,,,,,,280.4,ROTARY CENTERLINE Y,=J65-J59,AY,,,
+,,,,,,,0.89,+90 Rotation,407.67,ROTARY CENTERLINE Z,=J66-J60,AZ,,,
+,,,,,,,0.93,,,,,,,,
+,,,,,,,,,,,,,,,
+,,,,Trial - 12,2014-02-17 00:00:00,1,0.98,-90 Rotation,,,,,,,
+,,,,,,,1,,607.61,PART KINEMATICS Z REFERENCE,=J70-J64,TZ,,,
+,,,,,,,,,280.4,ROTARY CENTERLINE Y,=J71-J65,AY,,,
+,,,,,,,1,+90 Rotation,407.66,ROTARY CENTERLINE Z,=J72-J66,AZ,,,
+,,,,,,,1.01,,,,,,,,

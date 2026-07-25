@@ -261,6 +261,173 @@
     box.innerHTML = html;
   });
 
+  // ---------- auto solver ----------
+  var AutoSolver = window.AutoSolver;
+
+  function renderAutoResult(result) {
+    var box = $("#auto-result");
+    var html = "";
+
+    // Centerline offset
+    html += '<div class="result-row big"><span class="k">Centerline offset (B1-A2)/2</span><span class="v">' + 
+            (result.centerlineOffset > 0 ? "+" : "") + result.centerlineOffset.toFixed(4) + 
+            '<span class="u">mm</span></span></div>';
+
+    // Nearest trial
+    html += '<h3 style="margin-top:1.5rem;">Nearest Historical Match</h3>';
+    html += '<div class="result-row"><span class="k">Trial #' + result.nearestTrial.trial + '</span>' +
+            '<span class="v">offset ' + result.nearestTrial.offset.toFixed(1) + ' mm, ' + 
+            result.nearestTrial.quality + ' quality</span></div>';
+    html += '<div class="result-row"><span class="k">Match distance</span><span class="v">' + 
+            result.trialDistance.toFixed(3) + '</span></div>';
+
+    // Suggestion
+    html += '<h3 style="margin-top:1.5rem;">Calibration Suggestion</h3>';
+    var sugBadge = result.suggestion.confidence === "high" ? '<span class="badge ok">HIGH</span>' :
+                   result.suggestion.confidence === "medium" ? '<span class="badge">MEDIUM</span>' :
+                   '<span class="badge bad">LOW</span>';
+    html += '<div class="result-row big"><span class="k">Suggested offset</span><span class="v">' + 
+            result.suggestion.suggestion.toFixed(4) + '<span class="u">mm</span></span></div>';
+    html += '<div class="result-row"><span class="k">Confidence</span><span class="v">' + sugBadge + '</span></div>';
+    html += '<p class="hint">' + result.suggestion.reason + '</p>';
+
+    if (result.suggestion.fineTune) {
+      html += '<p class="hint">Consider fine-tuning to ' + result.suggestion.fineTune.toFixed(4) + ' mm for optimal results.</p>';
+    }
+
+    box.innerHTML = html;
+  }
+
+  function renderAutoQuality(result) {
+    var box = $("#auto-quality");
+    var m = result.metrics;
+    
+    var qualityColor = m.quality === "excellent" ? "#2ea043" :
+                       m.quality === "good" ? "#1f6feb" :
+                       m.quality === "fair" ? "#fb8500" : "#f85149";
+    
+    var html = '<h3>Quality Metrics</h3>';
+    html += '<div class="result-row big"><span class="k">Overall quality</span>' +
+            '<span class="v" style="color:' + qualityColor + '">' + m.quality.toUpperCase() + '</span></div>';
+    html += '<div class="result-row"><span class="k">Variance</span><span class="v">' + 
+            m.variance.toFixed(4) + ' mm ' + (m.variance_ok ? '<span class="badge ok">✓</span>' : '<span class="badge bad">✗</span>') + '</span></div>';
+    html += '<div class="result-row"><span class="k">Rotation match (A2-B1)</span><span class="v">' + 
+            m.a2_b1_diff.toFixed(4) + ' mm ' + (m.rotation_ok ? '<span class="badge ok">✓</span>' : '<span class="badge bad">✗</span>') + '</span></div>';
+    html += '<div class="result-row"><span class="k">Symmetry difference</span><span class="v">' + 
+            m.symmetry_diff.toFixed(4) + ' mm ' + (m.symmetry_ok ? '<span class="badge ok">✓</span>' : '<span class="badge bad">✗</span>') + '</span></div>';
+    html += '<p class="hint">Pass criteria: ' + m.passCount + '/3 thresholds met</p>';
+
+    box.innerHTML = html;
+  }
+
+  function renderAutoComparison(result) {
+    var box = $("#auto-comparison-chart");
+    var pred = result.prediction;
+    
+    var html = '<div class="result-grid">';
+    html += '<div class="result-row"><span class="k">Predicted variance</span><span class="v">' + 
+            pred.predicted_variance.toFixed(4) + ' mm</span></div>';
+    html += '<div class="result-row"><span class="k">Actual variance</span><span class="v">' + 
+            result.metrics.variance.toFixed(4) + ' mm</span></div>';
+    html += '<div class="result-row"><span class="k">Predicted quality</span><span class="v">' + 
+            pred.predicted_quality + '</span></div>';
+    html += '<div class="result-row"><span class="k">Actual quality</span><span class="v">' + 
+            result.metrics.quality + '</span></div>';
+    html += '<div class="result-row"><span class="k">Prediction confidence</span><span class="v">' + 
+            pred.confidence + '</span></div>';
+    html += '</div>';
+
+    box.innerHTML = html;
+  }
+
+  function renderAutoHistory() {
+    var box = $("#auto-history-table");
+    if (!box) return;                 // panel markup not present — skip
+    var trials = AutoSolver.getHistoricalTrials();
+
+    var html = '<table style="width:100%; border-collapse: collapse; font-size: 0.9em;">';
+    html += '<thead><tr style="border-bottom: 2px solid #30363d;">';
+    html += '<th style="text-align:left; padding:0.5rem;">Trial</th>';
+    html += '<th style="text-align:right; padding:0.5rem;">Offset</th>';
+    html += '<th style="text-align:right; padding:0.5rem;">A1</th>';
+    html += '<th style="text-align:right; padding:0.5rem;">A2</th>';
+    html += '<th style="text-align:right; padding:0.5rem;">B1</th>';
+    html += '<th style="text-align:right; padding:0.5rem;">B2</th>';
+    html += '<th style="text-align:right; padding:0.5rem;">Variance</th>';
+    html += '<th style="text-align:left; padding:0.5rem;">Quality</th>';
+    html += '</tr></thead><tbody>';
+
+    trials.forEach(function (t) {
+      var qualColor = t.quality === "excellent" ? "#2ea043" :
+                      t.quality === "good" ? "#1f6feb" :
+                      t.quality === "fair" ? "#fb8500" : "#f85149";
+      html += '<tr style="border-bottom: 1px solid #21262d;">';
+      html += '<td style="padding:0.5rem;">#' + t.trial + '</td>';
+      html += '<td style="text-align:right; padding:0.5rem;">' + t.offset.toFixed(1) + '</td>';
+      html += '<td style="text-align:right; padding:0.5rem;">' + t.A1.toFixed(2) + '</td>';
+      html += '<td style="text-align:right; padding:0.5rem;">' + t.A2.toFixed(2) + '</td>';
+      html += '<td style="text-align:right; padding:0.5rem;">' + t.B1.toFixed(2) + '</td>';
+      html += '<td style="text-align:right; padding:0.5rem;">' + t.B2.toFixed(2) + '</td>';
+      html += '<td style="text-align:right; padding:0.5rem;">' + t.variance.toFixed(3) + '</td>';
+      html += '<td style="padding:0.5rem; color:' + qualColor + '">' + t.quality + '</td>';
+      html += '</tr>';
+    });
+
+    html += '</tbody></table>';
+    box.innerHTML = html;
+  }
+
+  function runAutoSolver() {
+    try {
+      var input = $("#auto-input").value.trim();
+      var gValue = parseFloat($("#auto-g").value) || 0.4;
+      
+      if (!input) {
+        $("#auto-result").innerHTML = '<p class="hint">Please enter measurement values.</p>';
+        return;
+      }
+
+      var result = AutoSolver.solve(input);
+      renderAutoResult(result);
+      renderAutoQuality(result);
+      renderAutoComparison(result);
+      
+      // Render visualizations
+      var Viz = window.Visualization;
+      if (Viz) {
+        // Quality gauges
+        Viz.renderQualityGauges("quality-gauges", result.input);
+        
+        // Trial comparison chart
+        Viz.renderTrialComparison("trial-comparison", result.input, gValue);
+        
+        // Centerline offset trend
+        Viz.renderOffsetTrend("offset-trend", result.centerlineOffset, gValue);
+      }
+    } catch (e) {
+      $("#auto-result").innerHTML = '<div class="result-row"><span class="k">Error</span><span class="v">' + e.message + '</span></div>';
+      $("#auto-quality").innerHTML = "";
+      $("#auto-comparison-chart").innerHTML = "";
+    }
+  }
+
+  $("#auto-solve").addEventListener("click", runAutoSolver);
+  
+  $("#auto-sample").addEventListener("click", function () {
+    // Load trial #6 which was "excellent" quality
+    $("#auto-input").value = "0.4  0.38  0.4  0.38";
+    $("#auto-g").value = "0.4";
+    runAutoSolver();
+  });
+
+  // Render history table on load
+  renderAutoHistory();
+
+  // ---------- hurco calibrator ----------
+  if (window.Hurco) {
+    window.Hurco.init();
+  }
+
   // ---------- init ----------
   renderForwardInputs();
   renderForwardOutputs();

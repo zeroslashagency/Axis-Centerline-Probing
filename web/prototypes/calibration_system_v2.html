@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Intelligent Rotary Calibration System v2.0</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body class="bg-gradient-to-br from-gray-900 via-black to-gray-900 text-white min-h-screen">
+    
+    <!-- Header -->
+    <header class="border-b border-emerald-500/20 bg-black/80 backdrop-blur-xl sticky top-0 z-50 shadow-2xl">
+        <div class="max-w-7xl mx-auto px-6 py-4">
+            <div class="flex items-center justify-between">
+                <div class="flex items-center gap-4">
+                    <div class="w-14 h-14 rounded-2xl bg-gradient-to-br from-emerald-400 to-emerald-600 flex items-center justify-center shadow-xl shadow-emerald-500/20">
+                        <svg class="w-7 h-7" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2zM9 9h6v6H9V9z"/>
+                        </svg>
+                    </div>
+                    <div>
+                        <h1 class="text-2xl font-black tracking-tight">Intelligent Calibration System</h1>
+                        <p class="text-sm text-emerald-400 font-medium">Two-Phase Autonomous Workflow v2.0</p>
+                    </div>
+                </div>
+                
+                <div class="flex items-center gap-3">
+                    <div class="flex items-center gap-2 bg-emerald-500/10 border border-emerald-500/30 rounded-xl px-4 py-2 shadow-lg">
+                        <div class="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse shadow-lg shadow-emerald-400/50"></div>
+                        <span class="text-sm text-emerald-300 font-semibold">System Ready</span>
+                    </div>
+                    <button onclick="exportReport()" class="bg-white/5 hover:bg-white/10 border border-white/10 rounded-xl px-4 py-2 text-sm font-medium transition-all">
+                        Export Report
+                    </button>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <!-- Phase Progress Bar -->
+    <div class="bg-gradient-to-r from-black via-gray-900 to-black border-b border-white/5">
+        <div class="max-w-7xl mx-auto px-6 py-8">
+            <div class="flex items-center gap-6">
+                <!-- Phase 1 -->
+                <div class="flex-1 flex items-center gap-4 group cursor-pointer" onclick="showPhase(1)">
+                    <div id="phase1-indicator" class="w-16 h-16 rounded-2xl bg-gradient-to-br from-blue-500 to-blue-600 flex items-center justify-center font-black text-2xl shadow-2xl shadow-blue-500/30 transition-all duration-500 group-hover:scale-105">
+                        1
+                    </div>
+                    <div class="flex-1">
+                        <h3 class="font-bold text-lg mb-1">Phase 1: G-Offset Sweep</h3>
+                        <p class="text-sm text-white/50">Test G values 0.0 → 1.0 mm • Find optimal offset</p>
+                        <div class="mt-2 h-1.5 bg-white/5 rounded-full overflow-hidden">
+                            <div id="phase1-progress" class="h-full bg-gradient-to-r from-blue-500 to-blue-600 w-0 transition-all duration-1000"></div>
+                        </div>
+                    </div>
+                </div>
+                
+                <!-- Arrow -->
+                <svg class="w-10 h-10 text-white/10" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="3">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M13 5l7 7-7 7M5 5l7 7-7 7"/>
+                </svg>
+                
+                <!-- Phase 2 -->
+                <div class="flex-1 flex items-center gap-4 group cursor-pointer opacity-40" id="phase2-section" onclick="showPhase(2)">
+                    <div id="phase2-indicator" class="w-16 h-16 rounded-2xl bg-white/10 flex items-center justify-center font-black text-2xl transition-all duration-500">
+                        2
+                    </div>
+                    <div class="flex-1">
+                        <h3 class="font-bold text-lg mb-1">Phase 2: TZ/AY/AZ Refinement</h3>
+                        <p class="text-sm text-white/50">Optimize machine parameters • Converge to perfect centerline</p>
+                        <div class="mt-2 h-1.5 bg-white/5 rounded-full overflow-hidden">
+                            <div id="phase2-progress" class="h-full bg-gradient-to-r from-emerald-500 to-emerald-600 w-0 transition-all duration-1000"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Main Content -->
+    <main class="max-w-7xl mx-auto px-6 py-10">
+        
+        <!-- PHASE 1 CONTENT -->
+        <div id="phase1-content">
+            
+            <!-- Baseline Setup Card -->
+            <div class="mb-8 bg-gradient-to-br from-cyan-500/10 via-transparent to-transparent border border-cyan-500/20 rounded-3xl p-8 shadow-2xl">
+                <div class="flex items-center gap-4 mb-6">
+                    <div class="w-12 h-12 rounded-xl bg-cyan-500/20 flex items-center justify-center">
+                        <svg class="w-6 h-6 text-cyan-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/>
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
+                        </svg>
+                    </div>
+                    <div>
+                        <h2 class="text-2xl font-bold">Baseline Master Data</h2>
+                        <p class="text-sm text-cyan-300">These parameters stay FIXED during Phase 1 G-Sweep</p>
+                    </div>
+                </div>
+                
+                <div class="grid grid-cols-3 gap-4">
+                    <div>
+                        <label class="block text-sm font-semibold text-white/70 mb-2 uppercase tracking-wider">TZ (mm)</label>
+                        <input type="number" id="baseline_tz" value="607.681" step="0.001" 
+                            class="w-full bg-black/40 border-2 border-cyan-500/30 rounded-xl px-5 py-3.5 text-lg font-mono focus:border-cyan-400 focus:outline-none focus:ring-4 focus:ring-cyan-500/20 transition-all">
+                    </div>
+                    <div>
+                        <label class="block text-sm font-semibold text-white/70 mb-2 uppercase tracking-wider">AY (mm)</label>
+                        <input type="number" id="baseline_ay" value="280.405" step="0.001"
+                            class="w-full bg-black/40 border-2 border-cyan-500/30 rounded-xl px-5 py-3.5 text-lg font-mono focus:border-cyan-400 focus:outline-none focus:ring-4 focus:ring-cyan-500/20 transition-all">
+                    </div>
+                    <div>
+                        <label class="block text-sm font-semibold text-white/70 mb-2 uppercase tracking-wider">AZ (mm)</label>
+                        <input type="number" id="baseline_az" value="407.518" step="0.001"
+                            class="w-full bg-black/40 border-2 border-cyan-500/30 rounded-xl px-5 py-3.5 text-lg font-mono focus:border-cyan-400 focus:outline-none focus:ring-4 focus:ring-cyan-500/20 transition-all">
+                    </div>
+                </div>
+            </div>
+
+            <!-- G-Sweep Config -->
+            <div class="mb-8 bg-white/5 border border-white/10 rounded-3xl p-8 shadow-xl">
+                <h2 class="text-2xl font-bold mb-6">G-Sweep Configuration</h2>
+                
+                <div class="grid grid-cols-4 gap-4 mb-6">
+                    <div>
+                        <label class="block text-sm font-semibold text-white/60 mb-2">Start G</label>
+                        <input type="number" id="g_start" value="0.0" step="0.1" class="w-full bg-black/40 border border-white/20 rounded-xl px-4 py-3 focus:border-blue-500 focus:outline-none">
+                    </div>
+                    <div>
+                        <label class="block text-sm font-semibold text-white/60 mb-2">End G</label>
+                        <input type="number" id="g_end" value="1.0" step="0.1" class="w-full bg-black/40 border border-white/20 rounded-xl px-4 py-3 focus:border-blue-500 focus:outline-none">
+                    </div>
+                    <div>
+                        <label class="block text-sm font-semibold text-white/60 mb-2">Step</label>
+                        <input type="number" id="g_step" value="0.1" step="0.05" class="w-full bg-black/40 border border-white/20 rounded-xl px-4 py-3 focus:border-blue-500 focus:outline-none">
+                    </div>
+                    <div class="flex items-end">
+                        <button onclick="generateGTrials()" class="w-full bg-gradient-to-r from-blue-500 to-blue-600 hover:from-blue-600 hover:to-blue-700 rounded-xl px-6 py-3 font-bold shadow-lg shadow-blue-500/30 transition-all transform hover:scale-105">
+                            Generate Trials
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Trials Table -->
+            <div id="trials-table-container" class="hidden mb-8">
+                <div class="bg-white/5 border border-white/10 rounded-3xl p-8 shadow-xl">
+                    <div class="flex items-center justify-between mb-6">
+                        <h2 class="text-2xl font-bold">G-Sweep Measurement Entry</h2>
+                        <span id="trial-count" class="bg-blue-500/20 border border-blue-500/30 rounded-full px-4 py-1.5 text-sm font-bold text-blue-300"></span>
+                    </div>
+                    
+                    <div class="overflow-x-auto rounded-xl border border-white/10">
+                        <table class="w-full">
+                            <thead class="bg-white/5">
+                                <tr>
+                                    <th class="text-left py-4 px-4 font-bold text-sm">#</th>
+                                    <th class="text-left py-4 px-4 font-bold text-sm">G (mm)</th>
+                                    <th class="text-left py-4 px-4 font-bold text-sm">A1 @ 0°</th>
+                                    <th class="text-left py-4 px-4 font-bold text-sm">A2 @ -90°</th>
+                                    <th class="text-left py-4 px-4 font-bold text-sm">B1 @ +90°</th>
+                                    <th class="text-left py-4 px-4 font-bold text-sm">B2 Final</th>
+                                    <th class="text-left py-4 px-4 font-bold text-sm">Centerline</th>
+                                    <th class="text-left py-4 px-4 font-bold text-sm">Quality</th>
+                                </tr>
+                            </thead>
+                            <tbody id="trials-tbody" class="divide-y divide-white/5">
+                            </tbody>
+                        </table>
+                    </div>
+                    
+                    <div class="mt-6 flex gap-4">
+                        <button onclick="analyzeGSweep()" class="flex-1 bg-gradient-to-r from-emerald-500 to-emerald-600 hover:from-emerald-600 hover:to-emerald-700 rounded-xl px-8 py-4 font-bold text-lg shadow-2xl shadow-emerald-500/30 transition-all transform hover:scale-105">
+                            🧠 Analyze G-Sweep Results
+                        </button>
+                        <button onclick="clearTrials()" class="bg-red-500/20 hover:bg-red-500/30 border border-red-500/30 rounded-xl px-6 py-4 font-semibold transition-all">
+                            Clear All
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Analysis Results -->
+            <div id="analysis-results" class="hidden"></div>
+
+        </div>
+
+        <!-- PHASE 2 CONTENT -->
+        <div id="phase2-content" class="hidden">
+            <div class="bg-gradient-to-br from-emerald-500/10 via-transparent to-transparent border border-emerald-500/20 rounded-3xl p-12 text-center shadow-2xl">
+                <div class="w-20 h-20 mx-auto mb-6 rounded-2xl bg-emerald-500/20 flex items-center justify-center">
+                    <svg class="w-10 h-10 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                    </svg>
+                </div>
+                <h2 class="text-3xl font-bold mb-4">Phase 2: TZ/AY/AZ Refinement</h2>
+                <p class="text-xl text-white/60 mb-2">Using Optimal G = <span id="optimal-g-display" class="text-emerald-400 font-bold">—</span> mm</p>
+                <p class="text-white/50">Phase 2 refinement interface will be implemented here</p>
+            </div>
+        </div>
+
+    </main>
+
+    <script>
+        let trials = [];
+        let currentPhase = 1;
+        let optimalG = null;
+        
+        function showPhase(phase) {
+            currentPhase = phase;
+            document.getElementById('phase1-content').classList.toggle('hidden', phase !== 1);
+            document.getElementById('phase2-content').classList.toggle('hidden', phase !== 2);
+        }
+        
+        function generateGTrials() {
+            const start = parseFloat(document.getElementById('g_start').value);
+            const end = parseFloat(document.getElementById('g_end').value);
+            const step = parseFloat(document.getElementById('g_step').value);
+            
+            trials = [];
+            let num = 1;
+            for (let g = start; g <= end + 0.001; g += step) {
+                trials.push({
+                    num: num++,
+                    g: parseFloat(g.toFixed(3)),
+                    a1: null, a2: null, b1: null, b2: null,
+                    centerline: null,
+                    variance: null,
+                    quality: null
+                });
+            }
+            
+            renderTrialsTable();
+            document.getElementById('trials-table-container').classList.remove('hidden');
+            document.getElementById('trial-count').textContent = `${trials.length} Trials`;
+            updatePhase1Progress(10);
+        }
+        
+        function renderTrialsTable() {
+            const tbody = document.getElementById('trials-tbody');
+            tbody.innerHTML = trials.map(t => `
+                <tr class="hover:bg-white/5 transition-colors">
+                    <td class="py-3 px-4 font-bold text-blue-400">${t.num}</td>
+                    <td class="py-3 px-4 font-mono font-bold">${t.g.toFixed(3)}</td>
+                    <td class="py-3 px-4"><input type="number" step="0.01" placeholder="0.00" onchange="updateTrial(${t.num}, 'a1', this.value)" class="w-28 bg-black/60 border border-white/10 rounded-lg px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"></td>
+                    <td class="py-3 px-4"><input type="number" step="0.01" placeholder="0.00" onchange="updateTrial(${t.num}, 'a2', this.value)" class="w-28 bg-black/60 border border-white/10 rounded-lg px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"></td>
+                    <td class="py-3 px-4"><input type="number" step="0.01" placeholder="0.00" onchange="updateTrial(${t.num}, 'b1', this.value)" class="w-28 bg-black/60 border border-white/10 rounded-lg px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"></td>
+                    <td class="py-3 px-4"><input type="number" step="0.01" placeholder="0.00" onchange="updateTrial(${t.num}, 'b2', this.value)" class="w-28 bg-black/60 border border-white/10 rounded-lg px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"></td>
+                    <td class="py-3 px-4 font-mono text-sm" id="cl-${t.num}">—</td>
+                    <td class="py-3 px-4 text-sm font-semibold" id="q-${t.num}">—</td>
+                </tr>
+            `).join('');
+        }
+        
+        function updateTrial(num, field, value) {
+            const trial = trials.find(t => t.num === num);
+            if (!trial) return;
+            
+            trial[field] = value ? parseFloat(value) : null;
+            
+            // Auto-calculate if we have A2 and B1
+            if (trial.a2 !== null && trial.b1 !== null) {
+                trial.centerline = (trial.b1 - trial.a2) / 2;
+                document.getElementById(`cl-${num}`).textContent = trial.centerline.toFixed(4);
+                
+                // Calculate quality if all measurements present
+                if (trial.a1 !== null && trial.b2 !== null) {
+                    const vals = [trial.a1, trial.a2, trial.b1, trial.b2];
+                    trial.variance = Math.max(...vals) - Math.min(...vals);
+                    
+                    let quality, color;
+                    if (trial.variance < 0.03) { quality = 'Excellent'; color = 'text-emerald-400'; }
+                    else if (trial.variance < 0.05) { quality = 'Good'; color = 'text-yellow-400'; }
+                    else { quality = 'Fair'; color = 'text-orange-400'; }
+                    
+                    trial.quality = quality;
+                    document.getElementById(`q-${num}`).innerHTML = `<span class="${color}">${quality}</span>`;
+                }
+            }
+            
+            // Update progress
+            const completed = trials.filter(t => t.a1 && t.a2 && t.b1 && t.b2).length;
+            updatePhase1Progress(10 + (completed / trials.length) * 60);
+        }
+        
+        function analyzeGSweep() {
+            const complete = trials.filter(t => t.a1 && t.a2 && t.b1 && t.b2 && t.centerline !== null);
+            
+            if (complete.length === 0) {
+                alert('⚠️ Please enter measurements for at least one trial');
+                return;
+            }
+            
+            // Calculate weighted score for each trial
+            complete.forEach(t => {
+                t.score = Math.abs(t.centerline) * 10 + t.variance * 2 + Math.abs(t.a2 - t.b1) * 5;
+            });
+            
+            // Find optimal
+            complete.sort((a, b) => a.score - b.score);
+            const optimal = complete[0];
+            optimalG = optimal.g;
+            
+            // Calculate confidence
+            const confidence = complete.length > 1 && (complete[1].score - optimal.score) / optimal.score > 0.2 ? 'HIGH' : 'MEDIUM';
+            
+            // Display results
+            const resultsHTML = `
+                <div class="bg-gradient-to-br from-emerald-500/20 via-emerald-500/10 to-transparent border-2 border-emerald-500/40 rounded-3xl p-10 shadow-2xl animate-fade-in">
+                    <div class="flex items-center gap-5 mb-8">
+                        <div class="w-20 h-20 rounded-2xl bg-gradient-to-br from-emerald-400 to-emerald-600 flex items-center justify-center shadow-2xl shadow-emerald-500/40">
+                            <svg class="w-10 h-10" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                            </svg>
+                        </div>
+                        <div>
+                            <h2 class="text-4xl font-black mb-1">Phase 1 Complete!</h2>
+                            <p class="text-xl text-emerald-300">Optimal G value identified with ${confidence} confidence</p>
+                        </div>
+                    </div>
+                    
+                    <div class="grid grid-cols-3 gap-6 mb-8">
+                        <div class="bg-black/40 border border-emerald-500/30 rounded-2xl p-6">
+                            <p class="text-sm text-emerald-300 font-semibold mb-2 uppercase tracking-wider">Optimal G Value</p>
+                            <p class="text-5xl font-black text-emerald-400">${optimal.g.toFixed(3)}</p>
+                            <p class="text-sm text-white/50 mt-2">Trial #${optimal.num}</p>
+                        </div>
+                        <div class="bg-black/40 border border-white/20 rounded-2xl p-6">
+                            <p class="text-sm text-white/60 font-semibold mb-2 uppercase tracking-wider">Centerline</p>
+                            <p class="text-5xl font-black">${optimal.centerline.toFixed(4)}</p>
+                            <p class="text-sm text-white/50 mt-2">mm offset</p>
+                        </div>
+                        <div class="bg-black/40 border border-white/20 rounded-2xl p-6">
+                            <p class="text-sm text-white/60 font-semibold mb-2 uppercase tracking-wider">Variance</p>
+                            <p class="text-5xl font-black">${optimal.variance.toFixed(3)}</p>
+                            <p class="text-sm text-white/50 mt-2">mm spread</p>
+                        </div>
+                    </div>
+                    
+                    <div class="bg-black/40 border border-white/10 rounded-2xl p-6 mb-8">
+                        <h3 class="font-bold text-lg mb-4">📊 All Trial Results (Ranked)</h3>
+                        <div class="space-y-2">
+                            ${complete.slice(0, 5).map((t, i) => `
+                                <div class="flex items-center justify-between py-3 px-5 rounded-xl ${i === 0 ? 'bg-emerald-500/20 border border-emerald-500/40' : 'bg-white/5'}">
+                                    <span class="font-mono font-bold">${i + 1}. G = ${t.g.toFixed(3)} mm</span>
+                                    <span class="font-mono">Centerline: ${t.centerline.toFixed(4)} mm</span>
+                                    <span class="font-mono">Variance: ${t.variance.toFixed(3)} mm</span>
+                                    ${i === 0 ? '<span class="text-emerald-400 font-black">⭐ BEST</span>' : ''}
+                                </div>
+                            `).join('')}
+                        </div>
+                    </div>
+                    
+                    <button onclick="proceedToPhase2()" class="w-full bg-gradient-to-r from-emerald-500 to-emerald-600 hover:from-emerald-600 hover:to-emerald-700 rounded-2xl px-8 py-5 font-black text-xl shadow-2xl shadow-emerald-500/40 transition-all transform hover:scale-105">
+                        🚀 Proceed to Phase 2: TZ/AY/AZ Refinement
+                    </button>
+                </div>
+            `;
+            
+            document.getElementById('analysis-results').innerHTML = resultsHTML;
+            document.getElementById('analysis-results').classList.remove('hidden');
+            updatePhase1Progress(100);
+            
+            // Update phase 1 indicator
+            document.getElementById('phase1-indicator').classList.add('from-emerald-500', 'to-emerald-600');
+            document.getElementById('phase1-indicator').classList.remove('from-blue-500', 'to-blue-600');
+        }
+        
+        function proceedToPhase2() {
+            document.getElementById('optimal-g-display').textContent = optimalG.toFixed(3);
+            document.getElementById('phase2-section').classList.remove('opacity-40');
+            document.getElementById('phase2-indicator').classList.add('from-emerald-500', 'to-emerald-600');
+            showPhase(2);
+            alert('✅ Phase 1 Complete! You can now proceed with Phase 2 TZ/AY/AZ refinement.');
+        }
+        
+        function updatePhase1Progress(percent) {
+            document.getElementById('phase1-progress').style.width = percent + '%';
+        }
+        
+        function clearTrials() {
+            if (confirm('Clear all trial data?')) {
+                trials = [];
+                document.getElementById('trials-tbody').innerHTML = '';
+                document.getElementById('trials-table-container').classList.add('hidden');
+                document.getElementById('analysis-results').classList.add('hidden');
+                updatePhase1Progress(0);
+            }
+        }
+        
+        function exportReport() {
+            alert('📄 Export functionality coming soon - will generate PDF calibration certificate');
+        }
+    </script>
+    
+    <style>
+        @keyframes fade-in {
+            from { opacity: 0; transform: translateY(20px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .animate-fade-in {
+            animation: fade-in 0.5s ease-out;
+        }
+    </style>
+</body>
+</html>
