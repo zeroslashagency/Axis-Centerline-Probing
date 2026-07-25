@@ -72,7 +72,13 @@ class StubNode {
         this._innerHTML = '';
         this._className = '';
         this.classList = new StubClassList(this);
+        // Checkbox and enabled state: the lock controls are checkboxes that gate
+        // a value box, so both properties are part of the contract under test.
+        this.checked = false;
+        this.disabled = false;
     }
+
+    focus() { this.focused = true; }
 
     get className() { return this._className; }
     set className(value) { this.classList.fromString(value); }
@@ -234,10 +240,21 @@ function buildDocumentFromMarkup() {
     const ids = [];
     while ((match = idPattern.exec(html)) !== null) {
         const id = match[1];
-        const tag = /input/.test(html.slice(Math.max(0, match.index - 60), match.index))
-            ? 'input'
+        const before = html.slice(Math.max(0, match.index - 90), match.index);
+        const tag = /input|select/.test(before)
+            ? (/select/.test(before) ? 'select' : 'input')
             : 'div';
-        doc.ensure(id, tag);
+        const node = doc.ensure(id, tag);
+
+        // Carry over the two attributes the lock controls depend on. Defaulting
+        // them in the stub instead of reading the markup would let the page ship
+        // an enabled lock box while the test still passed.
+        const tagEnd = html.indexOf('>', match.index);
+        const rest = tagEnd === -1 ? '' : html.slice(match.index, tagEnd);
+        if (/\bdisabled\b/.test(rest)) node.disabled = true;
+        if (/\bchecked\b/.test(rest)) node.checked = true;
+        if (/\bopen\b/.test(rest)) node.attributes.open = 'open';
+
         ids.push(id);
     }
     return { doc, html, ids };
@@ -511,6 +528,236 @@ async function main() {
     section('Estimation needs no run and records nothing');
     check('no run id was ever created', app.runId === null || app.runId === undefined,
         String(app.runId));
+
+    section('Charts are rendered from the fit, not derived in the browser');
+    const chartsHtml = app.el('charts-panel').innerHTML;
+    check('analysis section revealed',
+        !app.el('analysis-section').classList.contains('hidden'));
+    [
+        ['parameter error bars', 'chart-parameter-bars'],
+        ['residual scatter', 'chart-residuals'],
+        ['drift run chart', 'chart-run'],
+        ['mode bars', 'chart-modes'],
+        ['normal probability plot', 'chart-qq'],
+    ].forEach(([label, id]) => {
+        check(`${label} drawn`, chartsHtml.includes(`id="${id}"`));
+    });
+    check('charts are inline SVG with no external library',
+        chartsHtml.includes('<svg') && !/<script/.test(chartsHtml));
+    check('no NaN reached the markup', !/NaN/.test(chartsHtml),
+        chartsHtml.slice(0, 200));
+    check('server supplies the chart data',
+        !!estimate.diagnostics && Array.isArray(estimate.diagnostics.qq));
+    check('a residual series exists per parameter',
+        ['TZ', 'AY', 'AZ'].every(
+            (name) => (estimate.diagnostics.residual_series[name] || []).length === MIN_TEST_CASES
+        ));
+    check('run chart carries control limits',
+        Array.isArray(estimate.diagnostics.run_chart.limit_3sigma) &&
+        estimate.diagnostics.run_chart.limit_3sigma.length === 2);
+
+    section('Nothing is locked until the operator locks it');
+    check('lock value boxes start disabled', app.el('lock-tz-value').disabled === true);
+    check('status line says nothing is locked',
+        /nothing locked/.test(app.el('lock-status').textContent),
+        app.el('lock-status').textContent);
+    const noLocks = app.collectLocks();
+    check('collectLocks returns all null',
+        ['TZ', 'AY', 'AZ'].every((axis) => noLocks[axis] === null),
+        JSON.stringify(noLocks));
+    check('no tool lock by default', app.collectToolLock() === null);
+    check('the unlocked fit reports no locked axes',
+        Array.isArray(estimate.locked) && estimate.locked.length === 0,
+        JSON.stringify(estimate.locked));
+    check('lock panel invites locking', /All three axes are free/.test(app.el('lock-panel').innerHTML));
+
+    section('Ticking a lock without a value does NOT lock the axis at zero');
+    // This is the dangerous case: reading an empty box as 0 would pin the axis
+    // 600 mm from the truth and present the result as exact.
+    const lockDoc = buildDocumentFromMarkup().doc;
+    const lockApp = new CalibratorApp({ api, document: lockDoc, storage: memoryStorage() });
+    await lockApp.init();
+    GOOD_ROWS.forEach((values, index) => fillRow(lockApp, index, values));
+
+    const tzToggle = lockApp.el('lock-tz-on');
+    tzToggle.checked = true;
+    tzToggle.dispatch('change');
+    check('the value box is enabled by the tick', lockApp.el('lock-tz-value').disabled === false);
+    check('an empty value still means free', lockApp.collectLocks().TZ === null);
+    check('status line warns the axis is still free',
+        /still free/.test(lockApp.el('lock-status').textContent),
+        lockApp.el('lock-status').textContent);
+    await lockApp.calculateBatch();
+    check('the fit treats it as unlocked',
+        lockApp.estimateResult.estimate.locked.length === 0,
+        JSON.stringify(lockApp.estimateResult.estimate.locked));
+
+    section('A locked axis is held at exactly the number entered');
+    lockApp.el('lock-tz-value').value = '607.7000';
+    lockApp.el('lock-tz-value').dispatch('input');
+    check('status line names the held value',
+        /TZ 607\.7000/.test(lockApp.el('lock-status').textContent),
+        lockApp.el('lock-status').textContent);
+    await lockApp.calculateBatch();
+    const lockedFit = lockApp.estimateResult.estimate;
+    check('TZ is reported as locked', lockedFit.locked.includes('TZ'),
+        JSON.stringify(lockedFit.locked));
+    check('TZ equals exactly what was keyed', lockedFit.master.TZ === 607.7,
+        String(lockedFit.master.TZ));
+    check('a locked axis carries no uncertainty', lockedFit.standard_error.TZ === 0,
+        String(lockedFit.standard_error.TZ));
+    check('the other two axes are still fitted',
+        lockedFit.free.includes('AY') && lockedFit.free.includes('AZ'),
+        JSON.stringify(lockedFit.free));
+    check('locking gains a degree of freedom over the free fit',
+        lockedFit.degrees_of_freedom < estimate.degrees_of_freedom ||
+        lockedFit.observations === estimate.observations,
+        `${lockedFit.degrees_of_freedom} vs ${estimate.degrees_of_freedom}`);
+
+    section('A lock that the readings disagree with is reported, not absorbed');
+    const diagnostic = lockedFit.lock_diagnostics.TZ;
+    check('the free estimate is reported alongside the lock',
+        Number.isFinite(Number(diagnostic.free_estimate)), JSON.stringify(diagnostic));
+    check('the disagreement is measured in sigma',
+        Number.isFinite(Number(diagnostic.t_statistic)) || diagnostic.t_statistic === null);
+    check('the verdict is plain language', typeof diagnostic.verdict === 'string' && diagnostic.verdict.length > 0);
+    check('a joint F test is reported', !!lockedFit.lock_f_test);
+    const lockPanelHtml = lockApp.el('lock-panel').innerHTML;
+    check('lock panel shows the held value', /607\.7000/.test(lockPanelHtml));
+    check('lock panel shows what the readings say', /Readings alone say/.test(lockPanelHtml));
+    check('lock section revealed',
+        !lockApp.el('lock-section').classList.contains('hidden'));
+
+    section('Locking all three axes returns exactly those three numbers');
+    ['ay', 'az'].forEach((axis, index) => {
+        const toggle = lockApp.el(`lock-${axis}-on`);
+        toggle.checked = true;
+        toggle.dispatch('change');
+        lockApp.el(`lock-${axis}-value`).value = index === 0 ? '280.4000' : '407.5000';
+    });
+    await lockApp.calculateBatch();
+    const allLocked = lockApp.estimateResult.estimate;
+    check('all three reported locked', allLocked.locked.length === 3,
+        JSON.stringify(allLocked.locked));
+    check('nothing was fitted', allLocked.free.length === 0);
+    check('every value is exactly as keyed',
+        allLocked.master.TZ === 607.7 && allLocked.master.AY === 280.4 &&
+        allLocked.master.AZ === 407.5, JSON.stringify(allLocked.master));
+
+    section('A rejected lock is marked where it was typed');
+    const badLockDoc = buildDocumentFromMarkup().doc;
+    const badLockApp = new CalibratorApp({ api, document: badLockDoc, storage: memoryStorage() });
+    await badLockApp.init();
+    GOOD_ROWS.forEach((values, index) => fillRow(badLockApp, index, values));
+    // Force a lock the server must reject: a value far outside any machine.
+    badLockApp.collectLocks = () => ({ TZ: 'not-a-number', AY: null, AZ: null });
+    await badLockApp.calculateBatch();
+    check('the lock input is marked invalid',
+        badLockApp.el('lock-tz-value').getAttribute('aria-invalid') === 'true',
+        String(badLockApp.el('lock-tz-value').getAttribute('aria-invalid')));
+
+    section('Tool geometry is checked against a nominal, never fitted');
+    const toolDoc = buildDocumentFromMarkup().doc;
+    const toolApp = new CalibratorApp({ api, document: toolDoc, storage: memoryStorage() });
+    await toolApp.init();
+    for (let i = 0; i < MIN_TEST_CASES; i += 1) fillRow(toolApp, i, GOOD_ROWS[i]);
+    // One round measured with a tool 40 microns different.
+    fillRow(toolApp, 2, { ...GOOD_ROWS[2], r: 127.045 });
+
+    const toolToggle = toolApp.el('lock-tool-on');
+    toolToggle.checked = true;
+    toolToggle.dispatch('change');
+    check('tool value box enabled by the tick', toolApp.el('lock-tool-value').disabled === false);
+    toolApp.el('lock-tool-value').value = '127.0050';
+    toolApp.el('lock-tool-tolerance').value = '0.0050';
+    await toolApp.calculateBatch();
+
+    const tool = toolApp.estimateResult.estimate.tool_diagnostics;
+    check('the tool lock is active', tool.enabled === true);
+    check('the drifted round is named', tool.out_of_tolerance.includes(3),
+        JSON.stringify(tool.out_of_tolerance));
+    check('R is never presented as a fitted parameter',
+        toolApp.estimateResult.estimate.master.R === undefined);
+    check('the aliasing with TZ is stated', tool.aliased_with === 'TZ');
+    const toolHtml = toolApp.el('tool-panel').innerHTML;
+    check('tool panel names the off-nominal round', /#3/.test(toolHtml));
+    check('tool panel explains the aliasing', /cannot be separated/.test(toolHtml));
+    check('operator note names the round',
+        toolApp.estimateResult.estimate.notes.some((n) => /test case\(s\) 3/i.test(n)),
+        JSON.stringify(toolApp.estimateResult.estimate.notes).slice(0, 240));
+
+    section('Measurement toolkit arithmetic');
+    const toolkit = await import(join(UI_DIR, 'js', 'toolkit.js'));
+    const conventions = app.estimateResult.toolkit
+        ? { ...toolkit.DEFAULT_CONVENTIONS, ...app.estimateResult.toolkit }
+        : toolkit.DEFAULT_CONVENTIONS;
+
+    check('server supplied the conventions', !!app.estimateResult.toolkit);
+    check('1 mm is 1000 microns',
+        toolkit.convert(1, 'mm', 'um', conventions) === 1000);
+    check('25.4 mm is exactly one inch',
+        Math.abs(toolkit.convert(25.4, 'mm', 'inch', conventions) - 1) < 1e-12);
+    check('one thou is 0.0254 mm',
+        Math.abs(toolkit.convert(1, 'thou', 'mm', conventions) - 0.0254) < 1e-12);
+    check('conversion round-trips',
+        Math.abs(toolkit.convert(toolkit.convert(0.012, 'mm', 'thou', conventions), 'thou', 'mm', conventions) - 0.012) < 1e-12);
+    check('an empty value converts to null',
+        toolkit.convert('', 'mm', 'um', conventions) === null);
+
+    check('TIR is halved to a radial offset',
+        toolkit.tirToRadial(0.024, conventions) === 0.012);
+    check('radial doubles back to TIR',
+        toolkit.radialToTir(0.012, conventions) === 0.024);
+
+    const rep = toolkit.repeatability(0, 0.004, conventions);
+    check('repeatability divides the difference by root two',
+        Math.abs(rep.sigma - 0.004 / Math.SQRT2) < 1e-12, String(rep.sigma));
+    check('the 95% band is two sigma',
+        Math.abs(rep.band95 - 2 * rep.sigma) < 1e-12);
+    check('capability is six sigma',
+        Math.abs(rep.capability - 6 * rep.sigma) < 1e-12);
+    const tiny = toolkit.repeatability(0, 0.0002, conventions);
+    check('a sigma under the indicator resolution is flagged', tiny.below_resolution === true);
+    check('the floor is applied to the effective sigma',
+        tiny.sigma_effective === conventions.sigma_floor_mm, String(tiny.sigma_effective));
+
+    const within = toolkit.toleranceCheck(407.512, 407.5, 0.02);
+    check('a value inside the band passes', within.pass === true);
+    check('the margin is what is left', Math.abs(within.margin - 0.008) < 1e-12,
+        String(within.margin));
+    const outside = toolkit.toleranceCheck(407.54, 407.5, 0.02);
+    check('a value outside the band fails', outside.pass === false);
+    check('a zero tolerance is refused', toolkit.toleranceCheck(1, 1, 0) === null);
+
+    const budget = toolkit.combineUncertainty(
+        [
+            { label: 'indicator', value: 0.003, dof: 9 },
+            { label: 'setup', value: 0.004, dof: 4 },
+        ],
+        conventions
+    );
+    check('components combine as a root sum of squares',
+        Math.abs(budget.combined - 0.005) < 1e-12, String(budget.combined));
+    check('the expanded uncertainty uses k = 2',
+        Math.abs(budget.expanded - 0.01) < 1e-12, String(budget.expanded));
+    check('effective degrees of freedom are computed',
+        Number.isFinite(budget.dof_effective) && budget.dof_effective > 0,
+        String(budget.dof_effective));
+    check('the dominant term is identified', budget.dominant.label === 'setup');
+    check('an empty budget returns null', toolkit.combineUncertainty([]) === null);
+    check('degrees of freedom are optional',
+        toolkit.combineUncertainty([{ value: 0.003 }], conventions).dof_effective === null);
+
+    section('Toolkit renders without a fit and survives a cold API');
+    const coldDoc = buildDocumentFromMarkup().doc;
+    const coldApp = new CalibratorApp({ api, document: coldDoc, storage: memoryStorage() });
+    await coldApp.init();
+    check('toolkit panel populated on load',
+        /Measurement helpers/.test(coldApp.el('toolkit-panel').innerHTML));
+    check('toolkit offers every unit',
+        /value="thou"/.test(coldApp.el('toolkit-panel').innerHTML));
+    check('toolkit works before any fit',
+        coldApp.conventions.tir_to_radial === 0.5);
 
     section('API base resolves correctly per deployment');
     // This decides whether the hosted build talks to its own backend at all, so

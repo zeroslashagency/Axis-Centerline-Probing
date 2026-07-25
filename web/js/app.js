@@ -15,8 +15,13 @@ import {
     runSummary,
     trialRow,
 } from './render.js';
+import { chartGrid, lockPanel, toolGeometryPanel } from './charts.js';
+import { DEFAULT_CONVENTIONS, refreshToolkit, toolkitPanel } from './toolkit.js';
 
 const STORAGE_KEY = 'calibrator.runId';
+
+/** The three axes, in the order they are shown everywhere. */
+const AXES = ['TZ', 'AY', 'AZ'];
 
 /**
  * Test cases required before the fit will run.
@@ -37,6 +42,9 @@ export class CalibratorApp {
         this.run = null;
         this.rows = [];
         this.estimateResult = null;
+        //: Conventions the toolkit uses. Replaced by the server's copy on the
+        //: first successful fit so the toolkit and the fit cannot disagree.
+        this.conventions = DEFAULT_CONVENTIONS;
     }
 
     // -- element helpers ---------------------------------------------------- #
@@ -72,6 +80,8 @@ export class CalibratorApp {
             this.addRow();
         }
 
+        this.renderToolkit();
+        this.renderLockStatus();
         this.renderRunState();
     }
 
@@ -85,6 +95,46 @@ export class CalibratorApp {
         on('btn-add-row', 'click', () => this.addRow());
         on('btn-calculate', 'click', () => this.calculateBatch());
         on('btn-export', 'click', () => this.exportCsv());
+
+        // A lock's value box is disabled until the axis is actually locked, so an
+        // old number left in a disabled field can never be sent as a lock.
+        AXES.forEach((axis) => {
+            const toggle = this.el(`lock-${axis.toLowerCase()}-on`);
+            const value = this.el(`lock-${axis.toLowerCase()}-value`);
+            if (!toggle) return;
+            toggle.addEventListener('change', () => {
+                if (value) {
+                    value.disabled = !toggle.checked;
+                    if (toggle.checked && typeof value.focus === 'function') value.focus();
+                }
+                this.renderLockStatus();
+            });
+            if (value) value.addEventListener('input', () => this.renderLockStatus());
+        });
+
+        const toolToggle = this.el('lock-tool-on');
+        if (toolToggle) {
+            toolToggle.addEventListener('change', () => {
+                ['lock-tool-value', 'lock-tool-tolerance'].forEach((id) => {
+                    const node = this.el(id);
+                    if (node) node.disabled = !toolToggle.checked;
+                });
+                this.renderLockStatus();
+            });
+        }
+        ['lock-tool-value', 'lock-tool-tolerance'].forEach((id) => {
+            const node = this.el(id);
+            if (node) node.addEventListener('input', () => this.renderLockStatus());
+        });
+
+        // The toolkit is pure arithmetic, so it recalculates on every keystroke
+        // rather than behind a button.
+        const toolkit = this.el('toolkit-panel');
+        if (toolkit) {
+            const recalculate = () => refreshToolkit(this.doc, this.conventions);
+            toolkit.addEventListener('input', recalculate);
+            toolkit.addEventListener('change', recalculate);
+        }
 
         // Delegated row delete
         const tbody = this.el('entry-tbody');
@@ -285,6 +335,19 @@ export class CalibratorApp {
     }
 
     clearFieldErrors() {
+        ['tz', 'ay', 'az'].forEach((axis) => {
+            const input = this.el(`lock-${axis}-value`);
+            if (!input) return;
+            input.classList.remove('border-red-500/50');
+            input.removeAttribute('aria-invalid');
+        });
+        ['lock-tool-value', 'lock-tool-tolerance'].forEach((id) => {
+            const input = this.el(id);
+            if (!input) return;
+            input.classList.remove('border-red-500/50');
+            input.removeAttribute('aria-invalid');
+        });
+
         const tbody = this.el('entry-tbody');
         if (!tbody) return;
 
@@ -304,6 +367,82 @@ export class CalibratorApp {
         );
         this.show('form-errors', true);
     }
+
+    // -- locks -------------------------------------------------------------- #
+
+    /**
+     * Read the lock controls.
+     *
+     * A ticked box with an empty value is NOT a lock at zero -- that would pin an
+     * axis hundreds of millimetres from the truth and present the result as
+     * exact. An empty box means the axis stays free, and the status line says so.
+     */
+    collectLocks() {
+        const locks = {};
+        AXES.forEach((axis) => {
+            const toggle = this.el(`lock-${axis.toLowerCase()}-on`);
+            const input = this.el(`lock-${axis.toLowerCase()}-value`);
+            if (!toggle || !toggle.checked || !input) {
+                locks[axis] = null;
+                return;
+            }
+            const text = String(input.value ?? '').trim();
+            const value = Number(text);
+            locks[axis] = text !== '' && Number.isFinite(value) ? value : null;
+        });
+        return locks;
+    }
+
+    collectToolLock() {
+        const toggle = this.el('lock-tool-on');
+        if (!toggle || !toggle.checked) return null;
+
+        const nominalText = String(this.el('lock-tool-value')?.value ?? '').trim();
+        const nominal = Number(nominalText);
+        if (nominalText === '' || !Number.isFinite(nominal)) return null;
+
+        const toleranceText = String(this.el('lock-tool-tolerance')?.value ?? '').trim();
+        const tolerance = Number(toleranceText);
+
+        const payload = { nominal };
+        if (toleranceText !== '' && Number.isFinite(tolerance) && tolerance > 0) {
+            payload.tolerance = tolerance;
+        }
+        return payload;
+    }
+
+    /** One-line summary of the locks, shown on the collapsed header. */
+    renderLockStatus() {
+        const node = this.el('lock-status');
+        if (!node) return;
+
+        const locks = this.collectLocks();
+        const held = AXES.filter((axis) => locks[axis] !== null);
+        const tool = this.collectToolLock();
+
+        const parts = held.map((axis) => `${axis} ${locks[axis].toFixed(4)}`);
+        if (tool) parts.push(`R ${tool.nominal.toFixed(4)}`);
+
+        // A ticked box with nothing in it is the one case worth calling out: the
+        // operator thinks the axis is locked and it is not.
+        const pending = AXES.filter(
+            (axis) =>
+                this.el(`lock-${axis.toLowerCase()}-on`)?.checked && locks[axis] === null
+        );
+
+        if (!parts.length) {
+            node.textContent = pending.length
+                ? `${pending.join(', ')} ticked but no value yet, still free`
+                : 'nothing locked';
+            return;
+        }
+
+        node.textContent =
+            `holding ${parts.join(', ')}` +
+            (pending.length ? `; ${pending.join(', ')} need a value` : '');
+    }
+
+    // -- batch calculation, continued --------------------------------------- #
 
     /**
      * Fit the master data from every filled row.
@@ -337,24 +476,64 @@ export class CalibratorApp {
         }));
 
         try {
-            const result = await this.api.estimate(payload);
+            const result = await this.api.estimate(
+                payload,
+                this.collectLocks(),
+                this.collectToolLock()
+            );
             this.estimateResult = result;
+            if (result.toolkit) {
+                this.conventions = { ...DEFAULT_CONVENTIONS, ...result.toolkit };
+            }
+
+            const estimate = result.estimate || {};
+
             this.setHtml('estimate-panel', estimatePanel(result));
             this.show('estimate-section', true);
 
-            const used = result.estimate?.test_cases_used ?? rows.length;
-            const flagged = (result.estimate?.outliers || []).length;
-            this.toast(
-                flagged
-                    ? `Fitted from ${used} test cases; ${flagged} row(s) look off.`
-                    : `Master data fitted from ${used} test cases.`,
-                flagged ? 'info' : 'success'
+            this.setHtml('lock-panel', lockPanel(estimate));
+            this.setHtml('tool-panel', toolGeometryPanel(estimate));
+            this.show('lock-section', true);
+
+            this.setHtml('charts-panel', chartGrid(estimate));
+            this.show('analysis-section', true);
+
+            // The toolkit conventions may have just changed, so re-render its
+            // outputs against whatever the operator already typed.
+            refreshToolkit(this.doc, this.conventions);
+
+            const used = estimate.test_cases_used ?? rows.length;
+            const flagged = (estimate.outliers || []).length;
+            const disagreeing = Object.keys(estimate.lock_diagnostics || {}).filter(
+                (axis) => estimate.lock_diagnostics[axis].agrees === false
             );
+
+            if (disagreeing.length) {
+                this.toast(
+                    `${disagreeing.join(', ')} locked, but the readings disagree.`,
+                    'error'
+                );
+            } else {
+                this.toast(
+                    flagged
+                        ? `Fitted from ${used} test cases; ${flagged} row(s) look off.`
+                        : `Master data fitted from ${used} test cases.`,
+                    flagged ? 'info' : 'success'
+                );
+            }
         } catch (error) {
             this.markRowErrors(error.fields);
             this.showBatchErrors(error.message);
             this.toast(error.message, 'error');
         }
+    }
+
+    /** Render the toolkit once; typing updates it in place from then on. */
+    renderToolkit() {
+        const host = this.el('toolkit-panel');
+        if (!host) return;
+        host.innerHTML = toolkitPanel(this.conventions);
+        refreshToolkit(this.doc, this.conventions);
     }
 
     /**
@@ -366,6 +545,30 @@ export class CalibratorApp {
      */
     markRowErrors(fields) {
         if (!fields) return;
+
+        // A rejected lock is not in the table, so mark it where it was typed.
+        Object.keys(fields).forEach((path) => {
+            const lock = /^locks\.(\w+)$/.exec(path);
+            if (lock) {
+                const input = this.el(`lock-${lock[1].toLowerCase()}-value`);
+                if (input) {
+                    input.classList.add('border-red-500/50');
+                    input.setAttribute('aria-invalid', 'true');
+                }
+                return;
+            }
+            const tool = /^tool_lock\.(\w+)$/.exec(path);
+            if (tool) {
+                const id =
+                    tool[1] === 'tolerance' ? 'lock-tool-tolerance' : 'lock-tool-value';
+                const input = this.el(id);
+                if (input) {
+                    input.classList.add('border-red-500/50');
+                    input.setAttribute('aria-invalid', 'true');
+                }
+            }
+        });
+
         const tbody = this.el('entry-tbody');
         if (!tbody) return;
 

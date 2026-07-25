@@ -124,6 +124,25 @@ def build_blueprint(service: CalibrationService | None = None,
                     "label": "text, optional -- free-form note",
                 },
                 "required": ["machine", "master", "readings"],
+                "estimate_request": {
+                    "test_cases": "list of trial objects, at least the minimum",
+                    "locks": (
+                        "object, optional -- {\"TZ\": 607.6800, \"AY\": null, "
+                        "\"AZ\": null}. A number holds that axis at exactly that "
+                        "value and removes it from the fit; null or absent leaves "
+                        "it free. The unconstrained fit is still computed and "
+                        "reported, so a lock that disagrees with the readings is "
+                        "flagged rather than absorbed."
+                    ),
+                    "tool_lock": (
+                        "object, optional -- {\"nominal\": 127.0050, "
+                        "\"tolerance\": 0.005}. Declares the reference tool "
+                        "reading R. R is never fitted: it is perfectly aliased "
+                        "with TZ inside one round, so the estimator reports which "
+                        "rounds drifted from the nominal and whether R correlates "
+                        "with the common mode instead."
+                    ),
+                },
             }
         )
 

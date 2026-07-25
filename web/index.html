@@ -25,7 +25,8 @@
       <div class="flex items-center gap-4 md:gap-5 text-xs md:text-sm text-white/60">
         <a href="#entry" class="hover:text-white transition-all duration-500 whitespace-nowrap">Test cases</a>
         <a href="#estimate-section" class="hover:text-white transition-all duration-500">Result</a>
-        <a href="#history" class="hover:text-white transition-all duration-500">History</a>
+        <a href="#analysis-section" class="hover:text-white transition-all duration-500">Charts</a>
+        <a href="#toolkit-section" class="hover:text-white transition-all duration-500 hidden sm:inline">Toolkit</a>
         <a href="#procedure" class="hover:text-white transition-all duration-500 hidden sm:inline">Reference</a>
       </div>
     </div>
@@ -150,6 +151,104 @@
         </button>
       </div>
 
+      <!-- ── geometry locks ────────────────────────────────────────────────
+           Collapsed: an operator with nothing verified yet should not have to
+           read this. Once an axis IS verified, pinning it is the whole point.
+      -->
+      <details id="lock-details" class="bg-white/[0.03] border border-white/10 rounded-2xl group">
+        <summary class="px-5 py-3.5 flex items-center gap-3 cursor-pointer list-none
+                        hover:bg-white/[0.03] transition-colors rounded-2xl">
+          <span class="badge bg-purple-500/10 text-purple-300 border border-purple-500/20 shrink-0">Geometry lock</span>
+          <span class="text-sm text-white/70 truncate">Hold an axis at an exact number</span>
+          <span id="lock-status" class="hidden sm:inline text-xs text-white/30 truncate">nothing locked</span>
+          <span class="ml-auto text-xs text-white/40 shrink-0 flex items-center gap-1.5">
+            <span class="group-open:hidden">Show</span>
+            <span class="hidden group-open:inline">Hide</span>
+            <svg class="w-3.5 h-3.5 transition-transform group-open:rotate-180" viewBox="0 0 24 24"
+                 fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M6 9l6 6 6-6" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </span>
+        </summary>
+
+        <div class="px-5 pb-5 pt-1 space-y-4">
+          <p class="text-sm text-white/50 leading-relaxed">
+            Already verified an axis another way? Tick it and key the exact value. A locked axis is
+            held to that number and removed from the fit, so it cannot drift and the other axes are
+            fitted around it. The unconstrained fit still runs underneath, so if the readings
+            disagree with your lock you will be told by how many sigma rather than handed a result
+            that quietly absorbed the error.
+          </p>
+
+          <div class="grid sm:grid-cols-3 gap-3">
+            <div class="bg-white/5 rounded-xl p-4 border border-white/10 space-y-2">
+              <label class="flex items-center gap-2 cursor-pointer">
+                <input type="checkbox" id="lock-tz-on" class="lock-toggle" data-lock-toggle="TZ">
+                <span class="text-sm text-white/80 mono">&Delta;TZ</span>
+                <span class="text-[10px] text-white/30">part kinematics Z</span>
+              </label>
+              <input type="number" step="0.0001" id="lock-tz-value" disabled
+                     placeholder="607.6800" data-lock-value="TZ"
+                     class="bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm text-white w-full mono
+                            focus:border-purple-400/40 focus:outline-none transition-colors
+                            disabled:opacity-30 disabled:cursor-not-allowed">
+            </div>
+
+            <div class="bg-white/5 rounded-xl p-4 border border-white/10 space-y-2">
+              <label class="flex items-center gap-2 cursor-pointer">
+                <input type="checkbox" id="lock-ay-on" class="lock-toggle" data-lock-toggle="AY">
+                <span class="text-sm text-white/80 mono">&Delta;AY</span>
+                <span class="text-[10px] text-white/30">centreline Y</span>
+              </label>
+              <input type="number" step="0.0001" id="lock-ay-value" disabled
+                     placeholder="280.4050" data-lock-value="AY"
+                     class="bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm text-white w-full mono
+                            focus:border-purple-400/40 focus:outline-none transition-colors
+                            disabled:opacity-30 disabled:cursor-not-allowed">
+            </div>
+
+            <div class="bg-white/5 rounded-xl p-4 border border-white/10 space-y-2">
+              <label class="flex items-center gap-2 cursor-pointer">
+                <input type="checkbox" id="lock-az-on" class="lock-toggle" data-lock-toggle="AZ">
+                <span class="text-sm text-white/80 mono">&Delta;AZ</span>
+                <span class="text-[10px] text-white/30">centreline Z</span>
+              </label>
+              <input type="number" step="0.0001" id="lock-az-value" disabled
+                     placeholder="407.5180" data-lock-value="AZ"
+                     class="bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm text-white w-full mono
+                            focus:border-purple-400/40 focus:outline-none transition-colors
+                            disabled:opacity-30 disabled:cursor-not-allowed">
+            </div>
+          </div>
+
+          <div class="bg-white/5 rounded-xl p-4 border border-white/10 space-y-3">
+            <label class="flex items-center gap-2 cursor-pointer">
+              <input type="checkbox" id="lock-tool-on" class="lock-toggle">
+              <span class="text-sm text-white/80 mono">Tool geometry (R)</span>
+              <span class="text-[10px] text-white/30">nominal reference tool reading</span>
+            </label>
+            <div class="grid sm:grid-cols-2 gap-3">
+              <input type="number" step="0.0001" id="lock-tool-value" disabled
+                     placeholder="127.0050"
+                     class="bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm text-white w-full mono
+                            focus:border-purple-400/40 focus:outline-none transition-colors
+                            disabled:opacity-30 disabled:cursor-not-allowed">
+              <input type="number" step="0.0001" id="lock-tool-tolerance" disabled
+                     placeholder="0.0050 tolerance"
+                     class="bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm text-white w-full mono
+                            focus:border-purple-400/40 focus:outline-none transition-colors
+                            disabled:opacity-30 disabled:cursor-not-allowed">
+            </div>
+            <p class="text-[10px] text-white/25 leading-relaxed">
+              R is never fitted: a tool-length change shifts all four readings equally, which is
+              exactly what a TZ error looks like, so the two cannot be separated inside one round.
+              Locking it names the rounds whose tool geometry moved instead of pretending to solve
+              for it.
+            </p>
+          </div>
+        </div>
+      </details>
+
       <div class="flex flex-wrap gap-3 pt-2">
         <button id="btn-calculate" type="button"
           class="bg-white text-black rounded-full px-8 py-4 font-medium button-magnetic">
@@ -172,6 +271,70 @@
     <div class="bezel-inner p-6 md:p-8">
       <div id="estimate-panel"></div>
     </div>
+  </div>
+</section>
+
+<!-- ── locks and tool geometry, as fitted ───────────────────────────────── -->
+<section id="lock-section" class="hidden max-w-[92rem] mx-auto px-4 py-2 scroll-mt-28">
+  <div class="bezel animate-fade-in-up">
+    <div class="bezel-inner p-6 md:p-8 space-y-8">
+      <div id="lock-panel"></div>
+      <div id="tool-panel"></div>
+    </div>
+  </div>
+</section>
+
+<!-- ── charts: expanded after a fit, because this is what was asked for ─── -->
+<section id="analysis-section" class="hidden max-w-[92rem] mx-auto px-4 py-2 scroll-mt-28">
+  <div class="bezel animate-fade-in-up">
+    <details id="analysis-details" class="group" open>
+      <summary class="bezel-inner px-6 py-4 flex items-center gap-3 cursor-pointer list-none
+                      hover:bg-white/[0.03] transition-colors rounded-[2rem]">
+        <span class="badge bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shrink-0">Charts</span>
+        <span class="text-sm text-white/70 truncate">Analysis of the fit</span>
+        <span class="hidden sm:inline text-xs text-white/30 truncate">
+          error bars, residuals, drift, modes, normality
+        </span>
+        <span class="ml-auto text-xs text-white/40 shrink-0 flex items-center gap-1.5">
+          <span class="group-open:hidden">Show</span>
+          <span class="hidden group-open:inline">Hide</span>
+          <svg class="w-3.5 h-3.5 transition-transform group-open:rotate-180" viewBox="0 0 24 24"
+               fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M6 9l6 6 6-6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </span>
+      </summary>
+      <div class="px-6 md:px-8 pb-8 pt-2">
+        <div id="charts-panel"></div>
+      </div>
+    </details>
+  </div>
+</section>
+
+<!-- ── measurement toolkit ──────────────────────────────────────────────── -->
+<section id="toolkit-section" class="max-w-[92rem] mx-auto px-4 py-2 scroll-mt-28">
+  <div class="bezel animate-fade-in-up">
+    <details id="toolkit-details" class="group">
+      <summary class="bezel-inner px-6 py-4 flex items-center gap-3 cursor-pointer list-none
+                      hover:bg-white/[0.03] transition-colors rounded-[2rem]">
+        <span class="badge bg-sky-500/10 text-sky-400 border border-sky-500/20 shrink-0">Toolkit</span>
+        <span class="text-sm text-white/70 truncate">Measurement helpers</span>
+        <span class="hidden sm:inline text-xs text-white/30 truncate">
+          units, TIR, repeatability, tolerance, uncertainty
+        </span>
+        <span class="ml-auto text-xs text-white/40 shrink-0 flex items-center gap-1.5">
+          <span class="group-open:hidden">Show</span>
+          <span class="hidden group-open:inline">Hide</span>
+          <svg class="w-3.5 h-3.5 transition-transform group-open:rotate-180" viewBox="0 0 24 24"
+               fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M6 9l6 6 6-6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </span>
+      </summary>
+      <div class="px-6 md:px-8 pb-8 pt-2">
+        <div id="toolkit-panel"></div>
+      </div>
+    </details>
   </div>
 </section>
 

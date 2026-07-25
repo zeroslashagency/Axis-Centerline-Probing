@@ -246,7 +246,10 @@ async function main() {
         `${density.rowsVisible} of 5 in view`);
     check('page is under three viewports tall', density.screens < 3,
         `${density.screens.toFixed(2)} screens`);
-    check('reference and run sections start collapsed', density.collapsed === 2,
+    // Locks, toolkit, reference and the optional run section: everything that is
+    // not the data table starts as a single line. Charts are the exception --
+    // they open on their own once there is a fit to look at.
+    check('every secondary section starts collapsed', density.collapsed === 4,
         String(density.collapsed));
 
     console.log('\nCollapsed sections expand and collapse');
@@ -385,6 +388,243 @@ async function main() {
     await cdp.evaluate(`document.getElementById('estimate-section').scrollIntoView()`);
     await new Promise((resolve) => setTimeout(resolve, 800));
     await cdp.screenshot('02-fitted-master-data.png');
+
+    console.log('\nCharts draw after the fit');
+    // The charts are hand-built SVG. A NaN in a coordinate silently blanks a path
+    // rather than throwing, so these checks measure the rendered geometry rather
+    // than trusting that the markup was produced.
+    const charts = await cdp.evaluate(`(() => {
+        const section = document.getElementById('analysis-section');
+        const panel = document.getElementById('charts-panel');
+        const svgs = [...panel.querySelectorAll('svg')];
+        const ids = ['chart-parameter-bars','chart-residuals','chart-run','chart-modes','chart-qq'];
+        return {
+            visible: !section.classList.contains('hidden'),
+            open: document.getElementById('analysis-details').open,
+            svgCount: svgs.length,
+            missing: ids.filter(id => !document.getElementById(id)),
+            zeroSized: svgs.filter(s => {
+                const r = s.getBoundingClientRect();
+                return r.width < 100 || r.height < 60;
+            }).length,
+            drawnShapes: svgs.reduce(
+                (total, s) => total + s.querySelectorAll('circle,rect,line,path').length, 0),
+            labelledText: svgs.reduce((total, s) => total + s.querySelectorAll('text').length, 0),
+            hasNaN: /NaN/.test(panel.innerHTML),
+            externalScripts: [...document.querySelectorAll('script[src]')]
+                .map(s => s.src).filter(src => !/tailwindcss/.test(src)).length,
+        };
+    })()`);
+    check('analysis section revealed', charts.visible === true);
+    check('charts start expanded after a fit', charts.open === true);
+    check('all five charts present', charts.missing.length === 0, charts.missing.join(','));
+    check('every chart has real size on screen', charts.zeroSized === 0, String(charts.zeroSized));
+    check('charts actually drew geometry', charts.drawnShapes > 60, String(charts.drawnShapes));
+    check('charts carry axis labels', charts.labelledText > 20, String(charts.labelledText));
+    check('no NaN leaked into a coordinate', charts.hasNaN === false);
+    check('no charting library was loaded', charts.externalScripts === 0,
+        String(charts.externalScripts));
+
+    await cdp.evaluate(`document.getElementById('analysis-section').scrollIntoView()`);
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    await cdp.screenshot('07-charts.png');
+
+    console.log('\nGeometry lock: a value box is dead until the axis is locked');
+    const lockUi = await cdp.evaluate(`(() => {
+        const details = document.getElementById('lock-details');
+        return {
+            collapsed: !details.open,
+            valueDisabled: document.getElementById('lock-tz-value').disabled,
+            status: document.getElementById('lock-status').textContent.trim(),
+            toolDisabled: document.getElementById('lock-tool-value').disabled,
+        };
+    })()`);
+    check('lock section starts collapsed', lockUi.collapsed === true);
+    check('lock value box starts disabled', lockUi.valueDisabled === true);
+    check('tool nominal starts disabled', lockUi.toolDisabled === true);
+    check('status says nothing is locked', /nothing locked/.test(lockUi.status), lockUi.status);
+
+    const lockFlow = await cdp.evaluate(`(async () => {
+        document.getElementById('lock-details').open = true;
+        const toggle = document.getElementById('lock-tz-on');
+        toggle.click();
+        await new Promise(r => setTimeout(r, 150));
+        const afterTick = {
+            enabled: !document.getElementById('lock-tz-value').disabled,
+            status: document.getElementById('lock-status').textContent.trim(),
+            checkboxColour: getComputedStyle(toggle).backgroundColor,
+        };
+        const box = document.getElementById('lock-tz-value');
+        box.value = '607.9000';
+        box.dispatchEvent(new Event('input', { bubbles: true }));
+        await new Promise(r => setTimeout(r, 150));
+        return { afterTick, held: document.getElementById('lock-status').textContent.trim() };
+    })()`);
+    check('ticking enables the value box', lockFlow.afterTick.enabled === true);
+    check('an empty ticked lock is called out as still free',
+        /still free/.test(lockFlow.afterTick.status), lockFlow.afterTick.status);
+    // A ticked lock must be obviously ticked: the purple fill is the only signal
+    // that an axis is being overridden rather than measured.
+    // Purple-dominant is the assertion, not an exact triplet: the browser
+    // composites the fill against the panel, so the channel values land a unit
+    // off and carry an alpha. Pinning the literal made a correct style fail.
+    check('the lock checkbox is visibly checked',
+        (() => {
+            const [r, g, b] = (lockFlow.afterTick.checkboxColour.match(/[\d.]+/g) || []).map(Number);
+            return b > 200 && r > 120 && g < 140;
+        })(),
+        lockFlow.afterTick.checkboxColour);
+    check('status names the held value', /TZ 607\.9000/.test(lockFlow.held), lockFlow.held);
+
+    await calculate();
+    const locked = await cdp.evaluate(`(() => {
+        const section = document.getElementById('lock-section');
+        const panel = document.getElementById('lock-panel');
+        const text = panel.textContent.replace(/\\s+/g, ' ');
+        const estimatePanel = document.getElementById('estimate-panel').textContent;
+        return {
+            visible: !section.classList.contains('hidden'),
+            height: panel.getBoundingClientRect().height,
+            saysLocked: /TZ locked/.test(text),
+            showsHeldValue: /607\\.9000/.test(text),
+            showsFreeEstimate: /Readings alone say/.test(text),
+            saysDisagree: /disagree/i.test(text),
+            estimateShowsLocked: /607\\.9000/.test(estimatePanel),
+            lockedChartMark: document.querySelectorAll('#chart-parameter-bars path').length,
+        };
+    })()`);
+    check('lock section revealed after a locked fit', locked.visible === true);
+    check('lock panel has real height', locked.height > 120, String(locked.height));
+    check('the held axis is named', locked.saysLocked === true);
+    check('the held value is shown', locked.showsHeldValue === true);
+    check('what the readings say is shown next to it', locked.showsFreeEstimate === true);
+    check('a wrong lock is reported as a disagreement', locked.saysDisagree === true,
+        'expected the 607.9 lock to be rejected by the data');
+    check('the answer panel reports the held value', locked.estimateShowsLocked === true);
+    check('the locked axis is drawn as a pin', locked.lockedChartMark > 0,
+        String(locked.lockedChartMark));
+
+    await cdp.evaluate(`document.getElementById('lock-section').scrollIntoView()`);
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    await cdp.screenshot('08-lock-disagreement.png');
+
+    console.log('\nA correct lock is confirmed instead of flagged');
+    // Lock at whatever the readings themselves say, read off the panel rather
+    // than hardcoded: these rows do not fit to the value that was loaded in the
+    // control, which is the entire reason the tool exists.
+    const agreed = await cdp.evaluate(`(async () => {
+        const free = /Readings alone say ([\\d.]+)/.exec(
+            document.getElementById('lock-panel').textContent.replace(/\\s+/g, ' ')
+        );
+        if (!free) return { agrees: false, text: 'could not read the free estimate' };
+        const box = document.getElementById('lock-tz-value');
+        box.value = free[1];
+        box.dispatchEvent(new Event('input', { bubbles: true }));
+        document.getElementById('btn-calculate').click();
+        await new Promise(r => setTimeout(r, 1600));
+        const text = document.getElementById('lock-panel').textContent.replace(/\\s+/g, ' ');
+        return { agrees: /data agree/.test(text), lockedAt: free[1], text: text.slice(0, 200) };
+    })()`);
+    check('a lock the data support is confirmed', agreed.agrees === true,
+        `locked at ${agreed.lockedAt}: ${agreed.text}`);
+
+    console.log('\nTool geometry lock names the round whose tool moved');
+    const tool = await cdp.evaluate(`(async () => {
+        // Untick the axis lock so this measures the tool check on its own.
+        document.getElementById('lock-tz-on').click();
+        const toggle = document.getElementById('lock-tool-on');
+        toggle.click();
+        document.getElementById('lock-tool-value').value = '127.0050';
+        document.getElementById('lock-tool-tolerance').value = '0.0050';
+        // Round 3 was measured with a different tool.
+        const row = document.querySelectorAll('#entry-tbody tr[data-row-id]')[2];
+        row.querySelector('input[data-field="r"]').value = '127.0450';
+        document.getElementById('btn-calculate').click();
+        await new Promise(r => setTimeout(r, 1600));
+        const panel = document.getElementById('tool-panel');
+        const text = panel.textContent.replace(/\\s+/g, ' ');
+        return {
+            height: panel.getBoundingClientRect().height,
+            namesRound: /#3/.test(text),
+            flagsIt: /off nominal|outside the band/i.test(text),
+            explainsAliasing: /cannot be separated/.test(text),
+            rowCount: panel.querySelectorAll('tbody tr').length,
+        };
+    })()`);
+    check('tool panel rendered', tool.height > 100, String(tool.height));
+    check('the drifted round is named', tool.namesRound === true);
+    check('it is flagged as off nominal', tool.flagsIt === true);
+    check('the aliasing with TZ is explained', tool.explainsAliasing === true);
+    check('one row per test case in the tool table', tool.rowCount >= 5, String(tool.rowCount));
+
+    await cdp.evaluate(`document.getElementById('lock-section').scrollIntoView()`);
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    await cdp.screenshot('09-tool-geometry.png');
+
+    console.log('\nMeasurement toolkit computes live');
+    const toolkit = await cdp.evaluate(`(async () => {
+        const details = document.getElementById('toolkit-details');
+        const startedCollapsed = !details.open;
+        details.open = true;
+        await new Promise(r => setTimeout(r, 200));
+
+        const set = (id, value) => {
+            const node = document.getElementById(id);
+            node.value = value;
+            node.dispatchEvent(new Event('input', { bubbles: true }));
+        };
+        set('tk-unit-value', '0.0120');
+        set('tk-tir', '0.0240');
+        set('tk-rep-a', '0');
+        set('tk-rep-b', '0.0040');
+        // 12 microns out against a 20 micron band: passes with 8 microns left.
+        set('tk-tol-measured', '407.5120');
+        set('tk-tol-nominal', '407.5000');
+        set('tk-tol-limit', '0.0200');
+        set('tk-unc-1', '0.0030');
+        set('tk-unc-2', '0.0040');
+        await new Promise(r => setTimeout(r, 250));
+
+        const read = (id) => document.getElementById(id).textContent.replace(/\\s+/g, ' ').trim();
+        return {
+            startedCollapsed,
+            units: read('tk-unit-out'),
+            tir: read('tk-tir-out'),
+            repeatability: read('tk-rep-out'),
+            tolerance: read('tk-tol-out'),
+            uncertainty: read('tk-unc-out'),
+            panelHeight: document.getElementById('toolkit-panel').getBoundingClientRect().height,
+        };
+    })()`);
+    check('toolkit starts collapsed', toolkit.startedCollapsed === true);
+    check('toolkit panel has real height', toolkit.panelHeight > 200, String(toolkit.panelHeight));
+    check('0.012 mm is shown as 12 microns', /12\.00/.test(toolkit.units), toolkit.units);
+    check('a 0.024 sweep halves to a 0.012 radial offset',
+        /0\.0120/.test(toolkit.tir), toolkit.tir);
+    check('repeatability divides by root two',
+        /0\.0028/.test(toolkit.repeatability), toolkit.repeatability);
+    check('the tolerance check passes and shows the margin',
+        /PASS/.test(toolkit.tolerance) && /0\.0080/.test(toolkit.tolerance),
+        toolkit.tolerance);
+    check('3 and 4 micron components combine to 5',
+        /0\.0050/.test(toolkit.uncertainty), toolkit.uncertainty);
+    check('the expanded uncertainty is reported',
+        /0\.0100/.test(toolkit.uncertainty), toolkit.uncertainty);
+
+    await cdp.evaluate(`document.getElementById('toolkit-section').scrollIntoView()`);
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    await cdp.screenshot('10-toolkit.png');
+
+    // Put the page back the way the later checks expect it.
+    await cdp.evaluate(`(async () => {
+        document.getElementById('lock-tool-on').click();
+        const row = document.querySelectorAll('#entry-tbody tr[data-row-id]')[2];
+        row.querySelector('input[data-field="r"]').value = '127.0050';
+        document.getElementById('toolkit-details').open = false;
+        document.getElementById('lock-details').open = false;
+        document.getElementById('btn-calculate').click();
+        await new Promise(r => setTimeout(r, 1500));
+    })()`);
 
     console.log('\nRows can be added without limit');
     for (let i = 0; i < 10; i += 1) {

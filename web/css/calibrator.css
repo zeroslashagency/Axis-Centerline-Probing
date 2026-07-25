@@ -306,3 +306,109 @@ details[open] > summary {
     border-bottom-left-radius: 0;
     border-bottom-right-radius: 0;
 }
+
+/* ── Charts ─────────────────────────────────────────────────────────────── */
+/*
+ * Charts are inline SVG built in charts.js.  The stylesheet owns only the frame:
+ * the SVG itself carries no styling hooks, so a chart cannot be broken by a
+ * class rename here.
+ *
+ * `auto-fit` with a 320px floor rather than fixed columns: the QQ plot is narrow
+ * and the rest are wide, so on a shop-floor laptop they pair up two-across and on
+ * a phone they stack, without a media query per breakpoint.
+ */
+.chart-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+    gap: 1rem;
+}
+
+.chart-card {
+    margin: 0;
+    padding: 1.25rem;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 1.25rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+}
+
+.chart-card figcaption {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+}
+
+.chart-title {
+    font-size: 0.875rem;
+    color: rgba(255, 255, 255, 0.85);
+}
+
+.chart-subtitle {
+    font-size: 0.6875rem;
+    color: rgba(255, 255, 255, 0.35);
+}
+
+/*
+ * A fixed height with preserveAspectRatio="none" on the SVG: the charts are
+ * plotted in viewBox units, so letting the aspect ratio float would squash the
+ * labels on a narrow column.  Height is fixed instead, which keeps the type
+ * legible and lets the plot stretch horizontally where there is room.
+ */
+.chart-svg {
+    width: 100%;
+    height: 220px;
+    display: block;
+    overflow: visible;
+}
+
+.chart-foot {
+    font-size: 0.6875rem;
+    line-height: 1.5;
+    color: rgba(255, 255, 255, 0.3);
+    margin: 0;
+}
+
+/* ── Lock controls ──────────────────────────────────────────────────────── */
+/*
+ * A locked axis is a deliberate override of the measurement, so the control that
+ * does it is coloured differently from every other input on the page -- purple
+ * rather than the sky accent used for fitted values.  Same colour is used for
+ * locked series in the charts.
+ */
+.lock-toggle {
+    appearance: none;
+    -webkit-appearance: none;
+    width: 1rem;
+    height: 1rem;
+    border-radius: 0.3rem;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    background: rgba(255, 255, 255, 0.05);
+    cursor: pointer;
+    position: relative;
+    flex-shrink: 0;
+    transition: background 0.2s ease, border-color 0.2s ease;
+}
+
+.lock-toggle:checked {
+    background: #a855f7;
+    border-color: #c084fc;
+}
+
+.lock-toggle:checked::after {
+    content: "";
+    position: absolute;
+    left: 0.28rem;
+    top: 0.1rem;
+    width: 0.28rem;
+    height: 0.55rem;
+    border: solid #fff;
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+}
+
+.lock-toggle:focus-visible {
+    outline: 2px solid rgba(192, 132, 252, 0.8);
+    outline-offset: 2px;
+}

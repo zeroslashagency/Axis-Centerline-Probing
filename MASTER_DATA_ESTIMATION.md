@@ -154,12 +154,77 @@ whenever more than half the rows are identical.
 - **Tool-length change between rounds.** Recorded per test case, surfaced to the
   operator, but not yet a fitted parameter.
 
+## Locking an axis
+
+An operator who has verified an axis another way can hold it at an exact value.
+A locked axis is removed from the estimation by elimination:
+
+    H_f x_f = y - H_c c
+
+where `c` is the locked value. The reduced normal equations are solved for the
+free parameters only, so the locked axis has zero variance, contributes no degree
+of freedom, and the remaining axes each gain one. This is the standard treatment
+(Bjorck 1996 sec. 2.6; Golub & Van Loan 2013 sec. 12.1). The alternatives were
+considered and rejected: a Lagrange/KKT block system computes multipliers with no
+physical meaning here, and a Tikhonov prior would be a soft constraint when the
+operator asked for an exact one.
+
+Because the design is block diagonal — one orthogonal mode per parameter — a lock
+on one axis provably cannot move another. There is a test asserting exactly that.
+
+**Locking never hides a disagreement.** The unconstrained fit is always computed,
+so the lock can be tested against the data:
+
+    t = (free_estimate - locked_value) / SE(free_estimate)
+
+with a joint F test across all locks (Draper & Smith 1998 sec. 3.3):
+
+    F = ((SSR_locked - SSR_free) / q) / (SSR_free / dof_free)
+
+Beyond three sigma the UI reports the disagreement in sigma rather than returning
+a fit that quietly absorbed the error. Residual rows belonging to a locked mode
+are also excluded from the robust scale and from outlier blame: every round shares
+that residual, so including it would either accuse the whole table or inflate the
+yardstick until a genuinely bad round became invisible.
+
+## Tool geometry
+
+A change in the reference tool reading `R` is **perfectly aliased with TZ**: a
+tool 5 µm longer shifts all four readings equally, which is exactly the common
+mode. No amount of data separates the two inside one test case (ISO 230-1:2012
+sec. 6.1.3; Weikert, CIRP Annals 53(1) 2004). So `R` is never fitted. Locking the
+tool geometry declares a nominal and reports:
+
+* per-round deviation from that nominal against a tolerance, naming the exact
+  round whose tool moved; and
+* the correlation between `R` and the common mode across rounds, with its t
+  statistic — the signature of tool geometry leaking into TZ. This check needs no
+  declared nominal, so it always runs.
+
+## Charts
+
+Every plotted value is computed server-side in `estimator._chart_diagnostics` and
+drawn as hand-built inline SVG. Nothing is re-derived in the browser, because a
+chart that recomputes what the table above it shows will eventually disagree with
+it. No charting library is loaded; there is a browser check asserting that.
+
+| Chart | What the machinist reads |
+| --- | --- |
+| Parameter error bars | Is the answer tight enough to key in? Locked axes draw as a pin with no interval. |
+| Residual scatter | Which round disagrees with the fit, in microns, against the same threshold the estimator flags on. |
+| Drift run chart | Did the setup move while measuring? Robust ±2σ/±3σ control limits from the drift's own scatter. |
+| Mode bars | Which physical mode carries the error, round by round. |
+| Normal probability | Are the 95% intervals trustworthy at all? Blom positions, `(i − 3/8)/(n + 1/4)`. |
+
 ## Method references
 
 The method, not the constants: ISO 230-7:2015 (rotary axis geometric accuracy),
-ASME B5.54-2005 (R2020) on data reduction, the Weikert R-test (CIRP 2004) for
-fitting axis-of-rotation parameters from redundant probing rounds, and Huber
-(1964) for the robust loss.
+ISO 230-1:2012 (reference artefact uncertainty), ASME B5.54-2005 (R2020) on data
+reduction, the Weikert R-test (CIRP 2004) for fitting axis-of-rotation parameters
+from redundant probing rounds, Huber (1964) for the robust loss, Bjorck (1996) and
+Golub & Van Loan (2013) for the constrained solve, Draper & Smith (1998) for the
+constraint F test, Blom (1958) for the normal plotting positions, and the GUM
+(JCGM 100:2008) for the toolkit's combined uncertainty.
 
 Per ASME B5.54, conformance limits "shall be the subject of contractual
 agreement", which is why every threshold in `metrics.Thresholds` is configurable
@@ -169,16 +234,34 @@ rather than a hard-coded micron figure.
 
 | Concern | File |
 | --- | --- |
-| Mode decomposition, the fit, uncertainty | `src/calibration/estimator.py` |
+| Mode decomposition, the fit, uncertainty, locks, chart data | `src/calibration/estimator.py` |
 | Validation and data shapes | `src/calibration/models.py` |
 | Quality gates (single source of truth) | `src/calibration/metrics.py` |
 | Single-round correction control law | `src/calibration/solver.py` |
-| Workflow layer | `src/calibration/service.py` |
+| Workflow layer, lock parsing, toolkit conventions | `src/calibration/service.py` |
 | HTTP (`POST /api/v2/estimate`) | `src/calibration/api.py` |
-| Batch table UI | `web/calibrator/` |
+| Batch table UI | `web/index.html`, `web/js/app.js` |
+| Charts (inline SVG, no library) | `web/js/charts.js` |
+| Measurement toolkit | `web/js/toolkit.js` |
+
+Request shape for a locked fit:
+
+```json
+{
+  "test_cases": [ ... ],
+  "locks": { "TZ": 607.6810, "AY": null, "AZ": null },
+  "tool_lock": { "nominal": 127.0050, "tolerance": 0.005 }
+}
+```
+
+`null`, absent, or an empty string all mean "free". An empty input box is never
+read as a lock at zero — that would pin an axis hundreds of millimetres from the
+truth and present it as exact.
 
 Tests: `tests/unit/test_estimator.py` (structural properties, exact recovery,
-robustness, historical workbook data), `tests/integration/test_estimate_api.py`
-(HTTP contract), `tests/integration/test_calibrator_ui.mjs` (real modules in a
-DOM stub against the live API), `tests/integration/visual_check.mjs` (headless
-browser, screenshots to `.verify/`).
+robustness, historical workbook data), `tests/unit/test_locks.py` (locking,
+degrees of freedom, lock diagnostics, tool geometry, chart payload, lock parsing),
+`tests/integration/test_estimate_api.py` (HTTP contract),
+`tests/integration/test_calibrator_ui.mjs` (real modules in a DOM stub against the
+live API), `tests/integration/visual_check.mjs` (headless browser, screenshots to
+`.verify/`).

@@ -135,9 +135,23 @@ export class CalibrationApi {
      *
      * Stateless: no run is created, so the operator can re-key a cell and
      * re-fit as often as they like without leaving records behind.
+     *
+     * `locks` pins axes at exact values ({TZ: 607.68, AY: null, AZ: null});
+     * `toolLock` declares the nominal reference tool reading. Both are omitted
+     * entirely when nothing is locked, so an unlocked request looks exactly like
+     * it did before this feature existed.
      */
-    estimate(testCases) {
-        return this.request('POST', '/api/v2/estimate', { test_cases: testCases });
+    estimate(testCases, locks = null, toolLock = null) {
+        const body = { test_cases: testCases };
+
+        if (locks && Object.values(locks).some((value) => value !== null && value !== undefined)) {
+            body.locks = locks;
+        }
+        if (toolLock && toolLock.nominal !== null && toolLock.nominal !== undefined) {
+            body.tool_lock = toolLock;
+        }
+
+        return this.request('POST', '/api/v2/estimate', body);
     }
 
     previewTrial(runId, trial) {

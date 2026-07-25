@@ -17,6 +17,7 @@ two Python modules each held a partial copy of the same rule.
 
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, List, Optional
 
 from src.calibration.metrics import (
@@ -33,7 +34,14 @@ from src.calibration.models import (
     TrialRecord,
     ValidationError,
 )
-from src.calibration.estimator import MIN_TEST_CASES, estimate_master_data
+from src.calibration.estimator import (
+    MIN_TEST_CASES,
+    PARAMETERS,
+    TOOL_LOCK_TOLERANCE_MM,
+    AxisLocks,
+    ToolLock,
+    estimate_master_data,
+)
 from src.calibration.solver import solve_correction, recommend_next_action
 from src.calibration.store import RunStore
 
@@ -298,7 +306,15 @@ class CalibrationService:
         if errors:
             raise ValidationError("some test cases are incomplete", errors)
 
-        estimate = estimate_master_data(trials, min_cases=MIN_TEST_CASES)
+        locks = self._parse_locks(payload.get("locks"))
+        tool_lock = self._parse_tool_lock(payload.get("tool_lock"))
+
+        estimate = estimate_master_data(
+            trials,
+            min_cases=MIN_TEST_CASES,
+            locks=locks,
+            tool_lock=tool_lock,
+        )
 
         per_case_quality = []
         for position, trial in enumerate(trials, start=1):
@@ -320,6 +336,121 @@ class CalibrationService:
             "quality": per_case_quality,
             "thresholds": self.thresholds.to_dict(),
             "min_test_cases": MIN_TEST_CASES,
+            "toolkit": self._toolkit_reference(),
+        }
+
+    # -- lock parsing ------------------------------------------------------- #
+
+    @staticmethod
+    def _parse_locks(raw: Any) -> AxisLocks:
+        """Read `locks: {TZ: 123.456, AY: null, AZ: null}`.
+
+        `null`, missing, or an empty string all mean "free" -- an empty input box
+        in the browser must not be read as a lock at zero, which would pin the
+        axis to a wildly wrong value and look like a catastrophic result.
+        """
+        if raw in (None, {}, ""):
+            return AxisLocks()
+        if not isinstance(raw, dict):
+            raise ValidationError(
+                "locks must be an object keyed by axis name",
+                {"locks": "expected an object like {\"TZ\": 123.456}"},
+            )
+
+        errors: Dict[str, str] = {}
+        values: Dict[str, Optional[float]] = {}
+        for name in PARAMETERS:
+            entry = raw.get(name)
+            if entry in (None, ""):
+                values[name] = None
+                continue
+            try:
+                value = float(entry)
+            except (TypeError, ValueError):
+                errors[f"locks.{name}"] = "must be a number, or empty to leave free"
+                continue
+            if value != value or value in (float("inf"), float("-inf")):
+                errors[f"locks.{name}"] = "must be a finite number"
+                continue
+            values[name] = value
+
+        unknown = [key for key in raw if key not in PARAMETERS]
+        for key in unknown:
+            errors[f"locks.{key}"] = "not an axis; expected TZ, AY or AZ"
+
+        if errors:
+            raise ValidationError("some locks are not usable", errors)
+
+        return AxisLocks(**values)  # type: ignore[arg-type]
+
+    @staticmethod
+    def _parse_tool_lock(raw: Any) -> ToolLock:
+        """Read `tool_lock: {nominal: 127.005, tolerance: 0.005}`.
+
+        A nominal of `null` leaves the tool unlocked; the correlation check in the
+        estimator still runs, because it needs no nominal to be useful.
+        """
+        if raw in (None, {}, ""):
+            return ToolLock()
+        if not isinstance(raw, dict):
+            raise ValidationError(
+                "tool_lock must be an object",
+                {"tool_lock": "expected an object like {\"nominal\": 127.005}"},
+            )
+
+        errors: Dict[str, str] = {}
+
+        nominal: Optional[float] = None
+        entry = raw.get("nominal")
+        if raw.get("enabled") is False:
+            entry = None
+        if entry not in (None, ""):
+            try:
+                nominal = float(entry)
+            except (TypeError, ValueError):
+                errors["tool_lock.nominal"] = "must be a number, or empty to leave free"
+            else:
+                if nominal < 0:
+                    errors["tool_lock.nominal"] = "a tool reading cannot be negative"
+
+        tolerance = TOOL_LOCK_TOLERANCE_MM
+        raw_tolerance = raw.get("tolerance")
+        if raw_tolerance not in (None, ""):
+            try:
+                tolerance = float(raw_tolerance)
+            except (TypeError, ValueError):
+                errors["tool_lock.tolerance"] = "must be a number"
+            else:
+                if tolerance <= 0:
+                    errors["tool_lock.tolerance"] = "must be greater than zero"
+
+        if errors:
+            raise ValidationError("the tool lock is not usable", errors)
+
+        return ToolLock(nominal=nominal, tolerance=tolerance)
+
+    # -- toolkit ------------------------------------------------------------ #
+
+    @staticmethod
+    def _toolkit_reference() -> Dict[str, Any]:
+        """Constants the measurement toolkit needs, served rather than hardcoded.
+
+        The browser owns the arithmetic (it is instant and needs no round trip),
+        but the CONVENTIONS come from here so the toolkit and the fit can never
+        disagree about, say, what counts as acceptable repeatability.
+        """
+        return {
+            "units": {
+                "mm": 1.0,
+                "um": 1000.0,
+                "inch": 1.0 / 25.4,
+                "thou": 1000.0 / 25.4,
+            },
+            "tir_to_radial": 0.5,
+            "repeatability_divisor": math.sqrt(2.0),
+            "coverage_k95": 2.0,
+            "capability_sigma": 6.0,
+            "sigma_floor_mm": 0.001,
         }
 
     # -- export ------------------------------------------------------------- #
