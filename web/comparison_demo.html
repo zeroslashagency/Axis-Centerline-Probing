@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Centerline Comparison Tool - Demo</title>
+<link rel="stylesheet" href="comparison.css" />
+<style>
+.demo-info {
+  background: linear-gradient(135deg, rgba(77, 163, 255, 0.08) 0%, rgba(63, 185, 80, 0.05) 100%);
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  padding: 20px;
+  margin: 24px 28px;
+  font-size: 14px;
+  line-height: 1.7;
+}
+.demo-info h2 {
+  margin: 0 0 12px;
+  font-size: 18px;
+  color: var(--accent);
+}
+.demo-info ul {
+  margin: 8px 0;
+  padding-left: 20px;
+}
+.demo-info li {
+  margin-bottom: 6px;
+}
+.demo-info code {
+  font-family: var(--mono);
+  background: var(--panel2);
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 0.9em;
+}
+.feature-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 12px;
+  margin-top: 16px;
+}
+.feature-card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 12px;
+}
+.feature-card h3 {
+  font-size: 13px;
+  color: var(--accent);
+  margin: 0 0 6px;
+  font-weight: 600;
+}
+.feature-card p {
+  font-size: 12px;
+  color: var(--muted);
+  margin: 0;
+  line-height: 1.5;
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>🎯 Centerline Offset Comparison Tool</h1>
+  <p class="sub">Compare multiple test scenarios side-by-side to identify the best calibration offset</p>
+</header>
+
+<div class="demo-info">
+  <h2>📋 How to Use This Tool</h2>
+  <p>This comparison view helps you evaluate multiple calibration test runs and determine which offset values to use:</p>
+  
+  <ol>
+    <li><strong>Select your model</strong>: VMX B-Axis or Full BC (the tool will load the appropriate input fields)</li>
+    <li><strong>Review the 3 pre-loaded scenarios</strong>: Each starts with default values from the reference spreadsheets</li>
+    <li><strong>Modify input values</strong>: Edit the measurement values for each scenario to match your actual probe readings</li>
+    <li><strong>Add more scenarios</strong>: Click "+ Add Scenario" to test additional configurations (up to 4-6 recommended)</li>
+    <li><strong>Calculate & Compare</strong>: Click the button to run all calculations and see the ranked results</li>
+    <li><strong>Review the recommendation</strong>: The tool ranks all scenarios by quality and recommends the best offset values</li>
+  </ol>
+
+  <div class="feature-grid">
+    <div class="feature-card">
+      <h3>🥇 Automatic Ranking</h3>
+      <p>Scenarios are ranked from best to worst based on quality scores. Top 3 get gold, silver, bronze badges.</p>
+    </div>
+    <div class="feature-card">
+      <h3>📊 Quality Scores</h3>
+      <p>Each scenario gets a 0-100 quality score comparing results against reference values. Higher is better.</p>
+    </div>
+    <div class="feature-card">
+      <h3>📈 Spread Analysis</h3>
+      <p>See the variance (max-min) across all scenarios. Low spread = good repeatability.</p>
+    </div>
+    <div class="feature-card">
+      <h3>⚠️ Smart Warnings</h3>
+      <p>Get alerts if spread is too large (>1mm = critical, >0.1mm = review technique).</p>
+    </div>
+    <div class="feature-card">
+      <h3>🎨 Visual Indicators</h3>
+      <p>Color-coded borders and scores: Excellent (green), Good (blue), Fair (yellow), Poor (red).</p>
+    </div>
+    <div class="feature-card">
+      <h3>📋 Detailed Table</h3>
+      <p>Side-by-side comparison table with all centerline values at 5-decimal precision.</p>
+    </div>
+  </div>
+
+  <p style="margin-top: 16px;"><strong>💡 Tip:</strong> Start with default values and click "Calculate & Compare" to see how the tool works, then modify scenarios to match your actual measurements.</p>
+</div>
+
+<main>
+  <section class="controls">
+    <div class="control-row">
+      <label>
+        <span>Model</span>
+        <select id="model-select">
+          <option value="vmx">VMX B-Axis (X, Z)</option>
+          <option value="bc">Full BC (B: X,Z + C: X,Y)</option>
+        </select>
+      </label>
+      <button id="add-scenario" class="primary">+ Add Scenario</button>
+      <button id="calculate-all" class="primary">Calculate & Compare</button>
+      <button id="reset-all" class="ghost">Reset All</button>
+    </div>
+  </section>
+
+  <section id="scenarios-container" class="scenarios">
+    <!-- Scenarios will be dynamically added here -->
+  </section>
+
+  <section id="comparison-results" class="results hidden">
+    <h2>Comparison Results</h2>
+    <div class="results-header">
+      <div class="summary-stats">
+        <div class="stat-card">
+          <span class="stat-label">Scenarios Tested</span>
+          <span class="stat-value" id="total-scenarios">0</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Best Scenario</span>
+          <span class="stat-value" id="best-scenario">—</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Spread (Max-Min)</span>
+          <span class="stat-value" id="spread-value">—</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="table-wrapper">
+      <table id="comparison-table">
+        <thead id="table-head">
+          <!-- Will be dynamically populated -->
+        </thead>
+        <tbody id="table-body">
+          <!-- Will be dynamically populated -->
+        </tbody>
+      </table>
+    </div>
+
+    <div class="recommendation-panel">
+      <h3>🎯 Recommendation</h3>
+      <div id="recommendation-text"></div>
+    </div>
+  </section>
+</main>
+
+<template id="scenario-template">
+  <div class="scenario-card" data-scenario-id="">
+    <div class="scenario-header">
+      <h3 class="scenario-title">Scenario <span class="scenario-num"></span></h3>
+      <div class="scenario-actions">
+        <button class="ghost small toggle-inputs">Collapse</button>
+        <button class="ghost small remove-scenario">Remove</button>
+      </div>
+    </div>
+    <div class="scenario-body">
+      <div class="input-grid">
+        <!-- Inputs will be dynamically populated based on model -->
+      </div>
+    </div>
+    <div class="scenario-result hidden">
+      <div class="result-badge">Not calculated</div>
+    </div>
+  </div>
+</template>
+
+<script src="js/comparison.js"></script>
+</body>
+</html>

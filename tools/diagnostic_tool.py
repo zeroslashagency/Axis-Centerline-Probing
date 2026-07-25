@@ -23,8 +23,8 @@ What this tool CANNOT do:
 For UNIQUE solutions: Measure at 3+ angles and use least-squares fit (fit.py)
 """
 
-from centerline import VMXFieldCalc
-from inverse_solver import solve_inverse, reconstruct_inputs
+from src.core.centerline import VMXFieldCalc
+from src.core.inverse_solver import solve_inverse, reconstruct_inputs
 from typing import Dict
 
 

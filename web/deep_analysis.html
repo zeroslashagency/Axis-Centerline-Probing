@@ -1,0 +1,596 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Deep Analysis — Rotary Centerline Calibration</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        :root {
+            --primary: #2563eb;
+            --success: #10b981;
+            --warning: #f59e0b;
+            --danger: #ef4444;
+            --bg: #0f172a;
+            --surface: #1e293b;
+            --surface-light: #334155;
+            --text: #f1f5f9;
+            --text-dim: #94a3b8;
+            --border: #475569;
+        }
+
+        body {
+            font-family: 'Segoe UI', system-ui, sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            line-height: 1.6;
+            padding: 20px;
+        }
+
+        .container {
+            max-width: 1400px;
+            margin: 0 auto;
+        }
+
+        header {
+            text-align: center;
+            margin-bottom: 40px;
+            padding: 30px;
+            background: linear-gradient(135deg, var(--primary), #7c3aed);
+            border-radius: 16px;
+        }
+
+        h1 {
+            font-size: 2.5rem;
+            margin-bottom: 10px;
+            font-weight: 700;
+        }
+
+        .subtitle {
+            color: rgba(255,255,255,0.9);
+            font-size: 1.1rem;
+        }
+
+        .grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(400px, 1fr));
+            gap: 20px;
+            margin-bottom: 30px;
+        }
+
+        .card {
+            background: var(--surface);
+            border-radius: 12px;
+            padding: 25px;
+            border: 1px solid var(--border);
+            transition: transform 0.2s, box-shadow 0.2s;
+        }
+
+        .card:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+        }
+
+        .card-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 20px;
+            padding-bottom: 15px;
+            border-bottom: 2px solid var(--border);
+        }
+
+        .card-title {
+            font-size: 1.3rem;
+            font-weight: 600;
+        }
+
+        .badge {
+            padding: 4px 12px;
+            border-radius: 20px;
+            font-size: 0.85rem;
+            font-weight: 600;
+        }
+
+        .badge.excellent { background: var(--success); color: white; }
+        .badge.good { background: #3b82f6; color: white; }
+        .badge.fair { background: var(--warning); color: white; }
+        .badge.poor { background: var(--danger); color: white; }
+
+        .input-group {
+            margin-bottom: 20px;
+        }
+
+        label {
+            display: block;
+            margin-bottom: 8px;
+            color: var(--text-dim);
+            font-weight: 500;
+            font-size: 0.9rem;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+
+        input[type="number"] {
+            width: 100%;
+            padding: 12px;
+            background: var(--surface-light);
+            border: 2px solid var(--border);
+            border-radius: 8px;
+            color: var(--text);
+            font-size: 1rem;
+            transition: border-color 0.2s;
+        }
+
+        input[type="number"]:focus {
+            outline: none;
+            border-color: var(--primary);
+        }
+
+        button {
+            width: 100%;
+            padding: 14px;
+            background: var(--primary);
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-size: 1rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background 0.2s, transform 0.1s;
+        }
+
+        button:hover {
+            background: #1d4ed8;
+            transform: scale(1.02);
+        }
+
+        button:active {
+            transform: scale(0.98);
+        }
+
+        button.secondary {
+            background: var(--surface-light);
+        }
+
+        button.secondary:hover {
+            background: var(--border);
+        }
+
+        .metric-grid {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 15px;
+            margin-bottom: 20px;
+        }
+
+        .metric {
+            background: var(--surface-light);
+            padding: 15px;
+            border-radius: 8px;
+            text-align: center;
+        }
+
+        .metric-label {
+            font-size: 0.85rem;
+            color: var(--text-dim);
+            margin-bottom: 5px;
+        }
+
+        .metric-value {
+            font-size: 1.5rem;
+            font-weight: 700;
+            color: var(--text);
+        }
+
+        .metric-unit {
+            font-size: 0.9rem;
+            color: var(--text-dim);
+            margin-left: 4px;
+        }
+
+        .result-section {
+            margin-top: 20px;
+            padding: 20px;
+            background: var(--surface-light);
+            border-radius: 8px;
+            border-left: 4px solid var(--primary);
+        }
+
+        .result-row {
+            display: flex;
+            justify-content: space-between;
+            padding: 10px 0;
+            border-bottom: 1px solid var(--border);
+        }
+
+        .result-row:last-child {
+            border-bottom: none;
+        }
+
+        .result-label {
+            color: var(--text-dim);
+        }
+
+        .result-value {
+            font-weight: 600;
+        }
+
+        .chart-container {
+            height: 300px;
+            margin-top: 20px;
+            background: var(--surface-light);
+            border-radius: 8px;
+            padding: 20px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .progress-bar {
+            width: 100%;
+            height: 8px;
+            background: var(--surface-light);
+            border-radius: 4px;
+            overflow: hidden;
+            margin: 10px 0;
+        }
+
+        .progress-fill {
+            height: 100%;
+            background: linear-gradient(90deg, var(--primary), var(--success));
+            transition: width 0.5s ease;
+        }
+
+        .loop-iteration {
+            padding: 15px;
+            background: var(--surface-light);
+            border-radius: 8px;
+            margin-bottom: 10px;
+            border-left: 4px solid var(--primary);
+        }
+
+        .loop-iteration.success {
+            border-left-color: var(--success);
+        }
+
+        .status-indicator {
+            display: inline-block;
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            margin-right: 8px;
+        }
+
+        .status-indicator.active {
+            background: var(--success);
+            box-shadow: 0 0 10px var(--success);
+            animation: pulse 2s infinite;
+        }
+
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+
+        .suggestion-box {
+            background: linear-gradient(135deg, #7c3aed, var(--primary));
+            padding: 20px;
+            border-radius: 12px;
+            margin-top: 20px;
+        }
+
+        .suggestion-title {
+            font-size: 1.1rem;
+            font-weight: 600;
+            margin-bottom: 10px;
+        }
+
+        .suggestion-value {
+            font-size: 2rem;
+            font-weight: 700;
+            margin: 10px 0;
+        }
+
+        .confidence-badge {
+            display: inline-block;
+            padding: 6px 16px;
+            background: rgba(255,255,255,0.2);
+            border-radius: 20px;
+            font-size: 0.9rem;
+            font-weight: 600;
+        }
+
+        @media (max-width: 768px) {
+            .grid {
+                grid-template-columns: 1fr;
+            }
+            
+            h1 {
+                font-size: 1.8rem;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>🎯 Deep Analysis Engine</h1>
+            <p class="subtitle">Rotary Centerline Calibration — Autonomous Optimization System</p>
+        </header>
+
+        <div class="grid">
+            <!-- Master Data Input -->
+            <div class="card">
+                <div class="card-header">
+                    <h2 class="card-title">Master Data (Target Values)</h2>
+                    <span class="status-indicator active"></span>
+                </div>
+                <div class="input-group">
+                    <label>TZ — Part Kinematics Z Reference (mm)</label>
+                    <input type="number" id="master-tz" value="607.656" step="0.001">
+                </div>
+                <div class="input-group">
+                    <label>AY — Rotary Centerline Y (mm)</label>
+                    <input type="number" id="master-ay" value="280.398" step="0.001">
+                </div>
+                <div class="input-group">
+                    <label>AZ — Rotary Centerline Z (mm)</label>
+                    <input type="number" id="master-az" value="407.660" step="0.001">
+                </div>
+            </div>
+
+            <!-- Measurement Input -->
+            <div class="card">
+                <div class="card-header">
+                    <h2 class="card-title">Measurement Input</h2>
+                    <span class="badge" id="input-status">Ready</span>
+                </div>
+                <div class="input-group">
+                    <label>A1 — Initial Position (mm)</label>
+                    <input type="number" id="meas-a1" value="0.0" step="0.001">
+                </div>
+                <div class="input-group">
+                    <label>A2 — At -90° Rotation (mm)</label>
+                    <input type="number" id="meas-a2" value="0.15" step="0.001">
+                </div>
+                <div class="input-group">
+                    <label>B1 — At +90° Rotation (mm)</label>
+                    <input type="number" id="meas-b1" value="0.13" step="0.001">
+                </div>
+                <div class="input-group">
+                    <label>B2 — Final Position (mm) [Optional]</label>
+                    <input type="number" id="meas-b2" value="0.0" step="0.001">
+                </div>
+                <button onclick="analyzeCalibration()">🔍 Analyze Calibration</button>
+            </div>
+        </div>
+
+        <!-- Results -->
+        <div class="grid" id="results-container" style="display: none;">
+            <!-- Quality Metrics -->
+            <div class="card">
+                <div class="card-header">
+                    <h2 class="card-title">Quality Metrics</h2>
+                    <span class="badge" id="quality-badge">-</span>
+                </div>
+                <div class="metric-grid">
+                    <div class="metric">
+                        <div class="metric-label">Variance</div>
+                        <div class="metric-value" id="metric-variance">-</div>
+                    </div>
+                    <div class="metric">
+                        <div class="metric-label">Rotation Match</div>
+                        <div class="metric-value" id="metric-rotation">-</div>
+                    </div>
+                    <div class="metric">
+                        <div class="metric-label">Symmetry</div>
+                        <div class="metric-value" id="metric-symmetry">-</div>
+                    </div>
+                    <div class="metric">
+                        <div class="metric-label">Pass Count</div>
+                        <div class="metric-value" id="metric-pass">-</div>
+                    </div>
+                </div>
+                <div class="result-section">
+                    <div class="result-row">
+                        <span class="result-label">Centerline Offset</span>
+                        <span class="result-value" id="result-offset">-</span>
+                    </div>
+                    <div class="result-row">
+                        <span class="result-label">Nearest Trial</span>
+                        <span class="result-value" id="result-trial">-</span>
+                    </div>
+                    <div class="result-row">
+                        <span class="result-label">Improvement Potential</span>
+                        <span class="result-value" id="result-potential">-</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Suggestion -->
+            <div class="card">
+                <div class="card-header">
+                    <h2 class="card-title">Optimization Suggestion</h2>
+                </div>
+                <div class="suggestion-box">
+                    <div class="suggestion-title">Suggested Calibration Offset</div>
+                    <div class="suggestion-value" id="suggestion-value">-</div>
+                    <div>
+                        <span class="confidence-badge" id="confidence-badge">-</span>
+                    </div>
+                    <div style="margin-top: 15px; color: rgba(255,255,255,0.9);" id="suggestion-reason">-</div>
+                </div>
+                <button onclick="runAutonomousLoop()" style="margin-top: 20px; background: var(--success);">
+                    🔄 Run Autonomous Optimization Loop
+                </button>
+            </div>
+        </div>
+
+        <!-- Autonomous Loop Results -->
+        <div class="card" id="loop-container" style="display: none;">
+            <div class="card-header">
+                <h2 class="card-title">Autonomous Loop Progress</h2>
+                <span class="badge good" id="loop-status">Running...</span>
+            </div>
+            <div class="progress-bar">
+                <div class="progress-fill" id="loop-progress" style="width: 0%"></div>
+            </div>
+            <div id="loop-iterations"></div>
+        </div>
+    </div>
+
+    <script src="js/autoSolver.js"></script>
+    <script>
+        let currentResult = null;
+
+        function analyzeCalibration() {
+            // Get inputs
+            const masterData = {
+                TZ: parseFloat(document.getElementById('master-tz').value),
+                AY: parseFloat(document.getElementById('master-ay').value),
+                AZ: parseFloat(document.getElementById('master-az').value)
+            };
+
+            const measurement = {
+                A1: parseFloat(document.getElementById('meas-a1').value),
+                A2: parseFloat(document.getElementById('meas-a2').value),
+                B1: parseFloat(document.getElementById('meas-b1').value),
+                B2: parseFloat(document.getElementById('meas-b2').value) || null
+            };
+
+            // Run analysis
+            currentResult = AutoSolver.solve(measurement);
+
+            // Display results
+            displayResults(currentResult);
+
+            // Show results container
+            document.getElementById('results-container').style.display = 'grid';
+        }
+
+        function displayResults(result) {
+            // Quality badge
+            const qualityBadge = document.getElementById('quality-badge');
+            qualityBadge.textContent = result.metrics.quality;
+            qualityBadge.className = 'badge ' + result.metrics.quality;
+
+            // Metrics
+            document.getElementById('metric-variance').innerHTML = 
+                result.metrics.variance.toFixed(4) + '<span class="metric-unit">mm</span>';
+            document.getElementById('metric-rotation').innerHTML = 
+                result.metrics.a2_b1_diff.toFixed(4) + '<span class="metric-unit">mm</span>';
+            document.getElementById('metric-symmetry').innerHTML = 
+                result.metrics.symmetry_diff.toFixed(4) + '<span class="metric-unit">mm</span>';
+            document.getElementById('metric-pass').textContent = 
+                result.metrics.passCount + '/3';
+
+            // Results
+            document.getElementById('result-offset').textContent = 
+                result.centerlineOffset.toFixed(4) + ' mm';
+            document.getElementById('result-trial').textContent = 
+                'Trial #' + result.nearestTrial.trial + ' (' + result.nearestTrial.quality + ')';
+            document.getElementById('result-potential').textContent = 
+                result.prediction.improvement_potential;
+
+            // Suggestion
+            document.getElementById('suggestion-value').textContent = 
+                result.suggestion.suggestion.toFixed(4) + ' mm';
+            document.getElementById('confidence-badge').textContent = 
+                result.suggestion.confidence.toUpperCase() + ' CONFIDENCE';
+            document.getElementById('suggestion-reason').textContent = 
+                result.suggestion.reason;
+        }
+
+        function runAutonomousLoop() {
+            const loopContainer = document.getElementById('loop-container');
+            const iterationsDiv = document.getElementById('loop-iterations');
+            const progressBar = document.getElementById('loop-progress');
+            const statusBadge = document.getElementById('loop-status');
+
+            loopContainer.style.display = 'block';
+            iterationsDiv.innerHTML = '';
+            progressBar.style.width = '0%';
+            statusBadge.textContent = 'Running...';
+            statusBadge.className = 'badge fair';
+
+            // Simulate autonomous loop
+            let iterations = [];
+            let currentMeasurement = {
+                A1: parseFloat(document.getElementById('meas-a1').value),
+                A2: parseFloat(document.getElementById('meas-a2').value),
+                B1: parseFloat(document.getElementById('meas-b1').value),
+                B2: parseFloat(document.getElementById('meas-b2').value) || null
+            };
+
+            let iteration = 0;
+            const maxIterations = 5;
+
+            function runIteration() {
+                if (iteration >= maxIterations) {
+                    statusBadge.textContent = 'Completed';
+                    statusBadge.className = 'badge excellent';
+                    return;
+                }
+
+                iteration++;
+                const result = AutoSolver.solve(currentMeasurement);
+                iterations.push(result);
+
+                // Create iteration display
+                const iterDiv = document.createElement('div');
+                iterDiv.className = 'loop-iteration' + 
+                    (result.metrics.quality === 'excellent' || result.metrics.quality === 'good' ? ' success' : '');
+                iterDiv.innerHTML = `
+                    <strong>Iteration ${iteration}</strong><br>
+                    Offset: ${result.centerlineOffset.toFixed(4)} mm | 
+                    Quality: ${result.metrics.quality} | 
+                    Variance: ${result.metrics.variance.toFixed(4)} mm
+                `;
+                iterationsDiv.appendChild(iterDiv);
+
+                // Update progress
+                const progress = (iteration / maxIterations) * 100;
+                progressBar.style.width = progress + '%';
+
+                // Check convergence
+                if (result.metrics.quality === 'excellent' || result.metrics.quality === 'good') {
+                    statusBadge.textContent = 'Converged ✓';
+                    statusBadge.className = 'badge excellent';
+                    return;
+                }
+
+                // Update measurement for next iteration
+                const suggestedOffset = result.suggestion.suggestion;
+                const nearestTrial = AutoSolver.getHistoricalTrials()
+                    .reduce((prev, curr) => 
+                        Math.abs(curr.offset - suggestedOffset) < Math.abs(prev.offset - suggestedOffset) 
+                        ? curr : prev
+                    );
+
+                currentMeasurement = {
+                    A1: nearestTrial.A1,
+                    A2: nearestTrial.A2,
+                    B1: nearestTrial.B1,
+                    B2: nearestTrial.B2
+                };
+
+                setTimeout(runIteration, 1000);
+            }
+
+            setTimeout(runIteration, 500);
+        }
+
+        // Initialize with default analysis
+        window.addEventListener('DOMContentLoaded', () => {
+            console.log('Deep Analysis Engine loaded');
+            console.log('AutoSolver:', AutoSolver);
+        });
+    </script>
+</body>
+</html>

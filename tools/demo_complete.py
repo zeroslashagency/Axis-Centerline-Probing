@@ -11,9 +11,9 @@ Shows all features:
   6. Solution space visualization
 """
 
-from centerline import VMXFieldCalc
-from inverse_solver import solve_inverse, reconstruct_inputs, forward_check
-from diagnostic_tool import diagnose_centerline_deviation
+from src.core.centerline import VMXFieldCalc
+from src.core.inverse_solver import solve_inverse, reconstruct_inputs, forward_check
+from tools.diagnostic_tool import diagnose_centerline_deviation
 
 
 def print_header(title):

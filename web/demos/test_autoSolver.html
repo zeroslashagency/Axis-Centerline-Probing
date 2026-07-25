@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AutoSolver Test Suite</title>
+<style>
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; max-width: 1200px; margin: 2rem auto; padding: 0 1rem; background: #0d1117; color: #c9d1d9; }
+h1 { color: #58a6ff; }
+h2 { color: #79c0ff; margin-top: 2rem; border-bottom: 1px solid #21262d; padding-bottom: 0.5rem; }
+.test { background: #161b22; border: 1px solid #30363d; border-radius: 6px; padding: 1rem; margin: 1rem 0; }
+.pass { color: #2ea043; }
+.fail { color: #f85149; }
+.result { font-family: "SF Mono", Monaco, monospace; font-size: 0.9em; margin: 0.5rem 0; }
+table { width: 100%; border-collapse: collapse; margin: 1rem 0; }
+th, td { text-align: left; padding: 0.5rem; border-bottom: 1px solid #21262d; }
+th { color: #58a6ff; }
+pre { background: #0d1117; border: 1px solid #30363d; padding: 1rem; border-radius: 6px; overflow-x: auto; }
+.badge { display: inline-block; padding: 0.2rem 0.5rem; border-radius: 3px; font-size: 0.85em; margin-left: 0.5rem; }
+.badge-ok { background: #2ea043; color: white; }
+.badge-warn { background: #fb8500; color: white; }
+.badge-error { background: #f85149; color: white; }
+</style>
+</head>
+<body>
+
+<h1>AutoSolver Test Suite</h1>
+<p>Comprehensive validation of the autonomous test solver module</p>
+
+<div id="results"></div>
+
+<script src="../js/autoSolver.js"></script>
+<script>
+(function() {
+  const results = document.getElementById('results');
+  let passCount = 0;
+  let failCount = 0;
+
+  function test(name, fn) {
+    const div = document.createElement('div');
+    div.className = 'test';
+    try {
+      fn();
+      div.innerHTML = '<h3 class="pass">✓ ' + name + '</h3>';
+      passCount++;
+    } catch (e) {
+      div.innerHTML = '<h3 class="fail">✗ ' + name + '</h3><pre>' + e.message + '</pre>';
+      failCount++;
+    }
+    results.appendChild(div);
+  }
+
+  function assert(condition, message) {
+    if (!condition) throw new Error(message || 'Assertion failed');
+  }
+
+  function assertClose(actual, expected, tolerance, message) {
+    if (Math.abs(actual - expected) > tolerance) {
+      throw new Error((message || 'Values not close') + ': expected ' + expected + ', got ' + actual);
+    }
+  }
+
+  // Run tests
+  results.innerHTML = '<h2>Running Tests...</h2>';
+
+  test('Parse 4-measurement input', () => {
+    const parsed = AutoSolver.parseTestInput('0.4  0.38  0.4  0.38');
+    assert(parsed.A1 === 0.4, 'A1 should be 0.4');
+    assert(parsed.A2 === 0.38, 'A2 should be 0.38');
+    assert(parsed.B1 === 0.4, 'B1 should be 0.4');
+    assert(parsed.B2 === 0.38, 'B2 should be 0.38');
+  });
+
+  test('Parse 3-measurement input', () => {
+    const parsed = AutoSolver.parseTestInput('0.49  0.49  0.49');
+    assert(parsed.A1 === 0.49);
+    assert(parsed.A2 === 0.49);
+    assert(parsed.B1 === 0.49);
+    assert(parsed.B2 === null, 'B2 should be null for 3 measurements');
+  });
+
+  test('Parse comma-separated input', () => {
+    const parsed = AutoSolver.parseTestInput('0.4, 0.38, 0.4, 0.38');
+    assert(parsed.A1 === 0.4);
+    assert(parsed.A2 === 0.38);
+  });
+
+  test('Centerline offset calculation: (B1-A2)/2', () => {
+    const measurements = { A1: 0.4, A2: 0.38, B1: 0.4, B2: 0.38 };
+    const offset = AutoSolver.calculateCenterlineOffset(measurements);
+    const expected = (0.4 - 0.38) / 2.0;
+    assertClose(offset, expected, 0.00001, 'Centerline offset');
+  });
+
+  test('Centerline offset with negative result', () => {
+    const measurements = { A1: 0, A2: 0.15, B1: 0.13, B2: 0 };
+    const offset = AutoSolver.calculateCenterlineOffset(measurements);
+    const expected = (0.13 - 0.15) / 2.0;
+    assertClose(offset, expected, 0.00001);
+  });
+
+  test('Quality metrics - excellent quality', () => {
+    const measurements = { A1: 0.98, A2: 1.0, B1: 1.0, B2: 1.01 };
+    const metrics = AutoSolver.computeQualityMetrics(measurements);
+    assert(metrics.variance <= 0.05, 'Variance should be low');
+    assert(metrics.quality === 'excellent' || metrics.quality === 'good');
+  });
+
+  test('Quality metrics - poor quality', () => {
+    const measurements = { A1: 0, A2: 0.15, B1: 0.13, B2: 0 };
+    const metrics = AutoSolver.computeQualityMetrics(measurements);
+    assert(metrics.variance > 0.05, 'Variance should be high');
+  });
+
+  test('Variance calculation (max-min)', () => {
+    const measurements = { A1: 0.4, A2: 0.38, B1: 0.4, B2: 0.38 };
+    const metrics = AutoSolver.computeQualityMetrics(measurements);
+    const expected = 0.4 - 0.38; // max - min
+    assertClose(metrics.variance, expected, 0.00001);
+  });
+
+  test('A2-B1 difference calculation', () => {
+    const measurements = { A1: 0, A2: 0.15, B1: 0.13, B2: 0 };
+    const metrics = AutoSolver.computeQualityMetrics(measurements);
+    const expected = Math.abs(0.15 - 0.13);
+    assertClose(metrics.a2_b1_diff, expected, 0.00001);
+  });
+
+  test('Symmetry calculation with 4 measurements', () => {
+    const measurements = { A1: 0.4, A2: 0.38, B1: 0.4, B2: 0.38 };
+    const metrics = AutoSolver.computeQualityMetrics(measurements);
+    // Symmetry = |avg(A1,B2) - avg(A2,B1)|
+    const expected = Math.abs((0.4 + 0.38)/2 - (0.38 + 0.4)/2);
+    assertClose(metrics.symmetry_diff, expected, 0.00001);
+  });
+
+  test('Symmetry is zero for 3 measurements', () => {
+    const measurements = { A1: 0.49, A2: 0.49, B1: 0.49, B2: null };
+    const metrics = AutoSolver.computeQualityMetrics(measurements);
+    assert(metrics.symmetry_diff === 0, 'Symmetry should be 0 for 3 measurements');
+  });
+
+  test('Quality thresholds are correct', () => {
+    const thresholds = AutoSolver.getThresholds();
+    assert(thresholds.variance === 0.05);
+    assert(thresholds.rotationMatch === 0.02);
+    assert(thresholds.symmetry === 0.05);
+  });
+
+  test('Historical database has 12 trials', () => {
+    const trials = AutoSolver.getHistoricalTrials();
+    assert(trials.length === 12, 'Should have 12 trials');
+  });
+
+  test('Get specific historical trial', () => {
+    const trial6 = AutoSolver.getHistoricalTrial(6);
+    assert(trial6.trial === 6);
+    assert(trial6.offset === 0.4);
+    assert(trial6.quality === 'excellent');
+  });
+
+  test('Find nearest trial - exact match', () => {
+    const offset = 0.01;
+    const metrics = { variance: 0.02, a2_b1_diff: 0.02 };
+    const nearest = AutoSolver.findNearestTrial(offset, metrics);
+    assert(nearest.trial !== null);
+    assert(typeof nearest.distance === 'number');
+  });
+
+  test('Suggest optimal offset - good quality', () => {
+    const metrics = { quality: 'good', variance: 0.03 };
+    const suggestion = AutoSolver.suggestOptimalOffset(0.5, metrics);
+    assert(suggestion.confidence === 'high');
+    assert(suggestion.suggestion === 0.5, 'Should keep current offset for good quality');
+  });
+
+  test('Suggest optimal offset - poor quality', () => {
+    const metrics = { quality: 'poor', variance: 0.15 };
+    const suggestion = AutoSolver.suggestOptimalOffset(0.0, metrics);
+    assert(suggestion.confidence === 'medium');
+    assert(suggestion.suggestion > 0.0, 'Should suggest increasing offset');
+  });
+
+  test('Full solve - excellent quality case', () => {
+    const result = AutoSolver.solve('0.98  1.0  1.0  1.01');
+    assert(result.input !== null);
+    assert(typeof result.centerlineOffset === 'number');
+    assert(result.metrics.quality === 'excellent' || result.metrics.quality === 'good');
+    assert(result.nearestTrial !== null);
+    assert(result.suggestion !== null);
+    assert(result.prediction !== null);
+  });
+
+  test('Full solve - poor quality case', () => {
+    const result = AutoSolver.solve('0  0.15  0.13  0');
+    assert(result.metrics.quality === 'poor' || result.metrics.quality === 'fair');
+    assert(result.suggestion.confidence !== 'high');
+  });
+
+  test('Batch processing', () => {
+    const batch = AutoSolver.solveBatch([
+      '0.4  0.38  0.4  0.38',
+      '0.7  0.69  0.69  0.72',
+      '0.98  1.0  1.0  1.01'
+    ]);
+    assert(batch.length === 3);
+    batch.forEach(r => {
+      assert(r.centerlineOffset !== undefined);
+      assert(r.metrics !== undefined);
+    });
+  });
+
+  test('Error handling - invalid input', () => {
+    try {
+      AutoSolver.solve('invalid data');
+      assert(false, 'Should throw error');
+    } catch (e) {
+      assert(e.message.includes('Expected 3-4'));
+    }
+  });
+
+  test('Error handling - too few measurements', () => {
+    try {
+      AutoSolver.solve('0.4  0.38');
+      assert(false, 'Should throw error');
+    } catch (e) {
+      assert(e.message.includes('Expected 3-4'));
+    }
+  });
+
+  test('Error handling - too many measurements', () => {
+    try {
+      AutoSolver.solve('0.4  0.38  0.4  0.38  0.5');
+      assert(false, 'Should throw error');
+    } catch (e) {
+      assert(e.message.includes('Expected 3-4'));
+    }
+  });
+
+  test('Prediction outputs', () => {
+    const measurements = { A1: 0.4, A2: 0.38, B1: 0.4, B2: 0.38 };
+    const trial = { offset: 0.4, variance: 0.02, quality: 'excellent' };
+    const pred = AutoSolver.predictOutputs(measurements, trial);
+    assert(typeof pred.predicted_variance === 'number');
+    assert(typeof pred.predicted_quality === 'string');
+    assert(pred.confidence === 'high' || pred.confidence === 'medium');
+  });
+
+  test('Result includes timestamp', () => {
+    const result = AutoSolver.solve('0.4  0.38  0.4');
+    assert(result.timestamp !== undefined);
+    assert(new Date(result.timestamp).getTime() > 0, 'Valid timestamp');
+  });
+
+  // Summary
+  const summary = document.createElement('div');
+  summary.innerHTML = '<h2>Test Summary</h2>' +
+    '<p class="result"><span class="pass">Passed: ' + passCount + '</span> | ' +
+    '<span class="fail">Failed: ' + failCount + '</span> | ' +
+    'Total: ' + (passCount + failCount) + '</p>';
+  
+  if (failCount === 0) {
+    summary.innerHTML += '<p class="pass" style="font-size:1.2em;">✓ All tests passed!</p>';
+  }
+
+  results.insertBefore(summary, results.firstChild);
+
+  // Visual demonstration
+  const demo = document.createElement('div');
+  demo.innerHTML = '<h2>Live Demonstration</h2>';
+  
+  const demoData = [
+    { label: 'Excellent Quality (Trial #12)', input: '0.98  1.0  1.0  1.01' },
+    { label: 'Good Quality (Trial #7)', input: '0.49  0.49  0.49  0.53' },
+    { label: 'Fair Quality (Trial #5)', input: '0.28  0.28  0.3  0.34' },
+    { label: 'Poor Quality (Trial #1)', input: '0  0.15  0.13  0' }
+  ];
+
+  demoData.forEach(d => {
+    const result = AutoSolver.solve(d.input);
+    const qualityColor = result.metrics.quality === 'excellent' ? '#2ea043' :
+                         result.metrics.quality === 'good' ? '#1f6feb' :
+                         result.metrics.quality === 'fair' ? '#fb8500' : '#f85149';
+    
+    demo.innerHTML += '<div class="test">' +
+      '<h3>' + d.label + '</h3>' +
+      '<p class="result">Input: ' + d.input + '</p>' +
+      '<p class="result">Centerline Offset: <strong>' + result.centerlineOffset.toFixed(4) + ' mm</strong></p>' +
+      '<p class="result">Quality: <span style="color:' + qualityColor + '"><strong>' + result.metrics.quality.toUpperCase() + '</strong></span></p>' +
+      '<p class="result">Variance: ' + result.metrics.variance.toFixed(4) + ' mm ' + 
+        (result.metrics.variance_ok ? '<span class="badge badge-ok">✓</span>' : '<span class="badge badge-error">✗</span>') + '</p>' +
+      '<p class="result">Rotation Match: ' + result.metrics.a2_b1_diff.toFixed(4) + ' mm ' + 
+        (result.metrics.rotation_ok ? '<span class="badge badge-ok">✓</span>' : '<span class="badge badge-error">✗</span>') + '</p>' +
+      '<p class="result">Nearest Trial: #' + result.nearestTrial.trial + ' (offset ' + result.nearestTrial.offset.toFixed(1) + ' mm, ' + result.nearestTrial.quality + ')</p>' +
+      '<p class="result">Suggested Offset: <strong>' + result.suggestion.suggestion.toFixed(4) + ' mm</strong> (' + result.suggestion.confidence + ' confidence)</p>' +
+      '<p class="result" style="font-style: italic;">' + result.suggestion.reason + '</p>' +
+      '</div>';
+  });
+
+  results.appendChild(demo);
+
+})();
+</script>
+
+</body>
+</html>

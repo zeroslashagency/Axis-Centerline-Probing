@@ -1,0 +1,801 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Rotary Centerline Calibration</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['system-ui', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'sans-serif'],
+                    },
+                }
+            }
+        }
+    </script>
+    <style>
+        @keyframes fadeInUp {
+            from { opacity: 0; transform: translateY(2rem); }
+            to   { opacity: 1; transform: translateY(0); }
+        }
+        .animate-fade-in-up { animation: fadeInUp 0.8s cubic-bezier(0.32, 0.72, 0, 1) forwards; }
+        .delay-100 { animation-delay: 0.1s; }
+        .delay-200 { animation-delay: 0.2s; }
+        .delay-300 { animation-delay: 0.3s; }
+        .delay-400 { animation-delay: 0.4s; }
+
+        .noise-overlay {
+            position: fixed; inset: 0; pointer-events: none; z-index: 50;
+            background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)'/%3E%3C/svg%3E");
+            opacity: 0.03;
+        }
+
+        .button-magnetic { transition: all 700ms cubic-bezier(0.32, 0.72, 0, 1); }
+        .button-magnetic:hover { transform: translateY(-2px); }
+        .button-magnetic:active { transform: scale(0.98); }
+        input:focus { outline: none; }
+        input[type=number]::-webkit-inner-spin-button { opacity: 0.25; }
+    </style>
+</head>
+<body class="bg-[#050505] text-white overflow-x-hidden">
+<div class="noise-overlay"></div>
+
+<!-- Floating Nav -->
+<nav class="fixed top-6 left-1/2 -translate-x-1/2 z-50 animate-fade-in-up">
+    <div class="bg-white/5 backdrop-blur-2xl rounded-full border border-white/10 px-8 py-3 shadow-2xl">
+        <div class="flex items-center gap-8">
+            <div class="flex items-center gap-2">
+                <div id="api-dot" class="w-2 h-2 rounded-full bg-white/30"></div>
+                <span class="text-sm font-medium tracking-tight">Centerline Calibration</span>
+            </div>
+            <div class="flex items-center gap-6 text-sm text-white/60">
+                <a href="#phase1" class="hover:text-white transition-all duration-500">Phase 1</a>
+                <a href="#phase2" class="hover:text-white transition-all duration-500">Phase 2</a>
+            </div>
+        </div>
+    </div>
+</nav>
+
+<!-- Hero -->
+<section class="min-h-[100dvh] flex flex-col items-center justify-center px-4 py-32">
+    <div class="max-w-5xl mx-auto text-center space-y-8">
+        <div class="animate-fade-in-up delay-100">
+            <span class="inline-block bg-emerald-500/10 border border-emerald-500/20 rounded-full px-4 py-1.5 text-[10px] uppercase tracking-[0.2em] font-medium text-emerald-400">
+                Hurco 4th Axis &middot; Two-Phase Workflow
+            </span>
+        </div>
+
+        <h1 class="text-7xl md:text-8xl font-bold tracking-tight leading-[0.9] animate-fade-in-up delay-200">
+            Rotary<br/>
+            <span class="bg-gradient-to-r from-white via-white/80 to-white/60 bg-clip-text text-transparent">
+                Centerline Solver
+            </span>
+        </h1>
+
+        <p class="text-xl md:text-2xl text-white/50 max-w-2xl mx-auto leading-relaxed animate-fade-in-up delay-300">
+            Sweep the fixture offset G to find the winner, then refine TZ / AY / AZ until the axis is centred. Centerline is <span class="font-mono text-white/70">(B1&nbsp;&minus;&nbsp;A2)&nbsp;/&nbsp;2</span>.
+        </p>
+
+        <div class="flex flex-wrap justify-center gap-4 animate-fade-in-up delay-400">
+            <div class="bg-white/5 backdrop-blur-xl border border-white/10 rounded-full px-5 py-2 text-sm">
+                <span class="text-white/50">You control:</span>
+                <span class="ml-2 text-white font-medium">TZ, AY, AZ</span>
+            </div>
+            <div class="bg-white/5 backdrop-blur-xl border border-white/10 rounded-full px-5 py-2 text-sm">
+                <span class="text-white/50">You read:</span>
+                <span class="ml-2 text-white font-medium">A1, A2, B1, B2</span>
+            </div>
+            <div class="bg-white/5 backdrop-blur-xl border border-white/10 rounded-full px-5 py-2 text-sm">
+                <span class="text-white/50">Reference:</span>
+                <span class="ml-2 text-white font-medium">12 trials, Feb 2014</span>
+            </div>
+        </div>
+
+        <div class="flex flex-col md:flex-row justify-center gap-4 animate-fade-in-up delay-400">
+            <a href="#phase1" class="group relative bg-white text-black rounded-full px-8 py-4 font-medium button-magnetic flex items-center gap-3 justify-center">
+                <span>Start Phase 1</span>
+                <div class="w-8 h-8 rounded-full bg-black/10 flex items-center justify-center transition-all duration-700 group-hover:translate-x-1">
+                    <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 8l4 4m0 0l-4 4m4-4H3"/>
+                    </svg>
+                </div>
+            </a>
+            <button onclick="loadHistorical()" class="group bg-white/5 backdrop-blur-xl border border-white/10 text-white rounded-full px-8 py-4 font-medium button-magnetic flex items-center gap-3 justify-center hover:bg-white/10">
+                <span>Load the 12 historical trials</span>
+            </button>
+        </div>
+    </div>
+</section>
+
+<div class="max-w-7xl mx-auto px-4 pb-24 space-y-24">
+
+    <!-- API banner -->
+    <div id="api-banner" class="hidden bg-yellow-500/10 border border-yellow-500/20 rounded-2xl p-6">
+        <p class="text-yellow-300 font-medium mb-1">API server not reachable</p>
+        <p class="text-sm text-white/60">
+            Start it with <span class="font-mono text-white/80">python3 -m src.api.server</span> (port 5001).
+            All the maths lives server-side so there is only one implementation to trust.
+        </p>
+    </div>
+
+    <!-- ============ PHASE 1 ============ -->
+    <section class="space-y-8" id="phase1">
+        <div class="space-y-3">
+            <span class="inline-block bg-blue-500/10 border border-blue-500/20 rounded-full px-3 py-1 text-[10px] uppercase tracking-[0.2em] font-medium text-blue-400">
+                Phase 1
+            </span>
+            <h2 class="text-5xl md:text-6xl font-bold tracking-tight">G-Offset Sweep</h2>
+            <p class="text-lg text-white/50 max-w-3xl">
+                Hold TZ / AY / AZ fixed. Step G across the range, probe all four stations at each step, and the winner is the G whose centerline sits closest to zero with the readings clustered tightest on G.
+            </p>
+        </div>
+
+        <!-- Baseline + range -->
+        <div class="bg-white/5 backdrop-blur-xl rounded-[2rem] p-2 border border-white/10 shadow-2xl">
+            <div class="bg-[#0a0a0a] rounded-[calc(2rem-0.5rem)] p-8 md:p-12 shadow-[inset_0_1px_1px_rgba(255,255,255,0.1)] space-y-10">
+
+                <div class="space-y-5">
+                    <h4 class="text-sm font-semibold text-white/60 uppercase tracking-wider">Baseline master data &mdash; fixed for the whole sweep</h4>
+                    <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+                        <div class="space-y-3">
+                            <label class="text-sm font-medium text-white/60 uppercase tracking-wider">TZ</label>
+                            <div class="relative">
+                                <input type="number" id="p1-tz" value="607.681" step="0.001"
+                                    class="w-full bg-white/5 border border-white/10 rounded-2xl px-6 py-4 text-lg font-medium focus:border-emerald-500/50 focus:bg-white/10 transition-all duration-700">
+                                <div class="absolute top-1/2 -translate-y-1/2 right-4 text-xs text-white/30 uppercase">mm</div>
+                            </div>
+                        </div>
+                        <div class="space-y-3">
+                            <label class="text-sm font-medium text-white/60 uppercase tracking-wider">AY</label>
+                            <div class="relative">
+                                <input type="number" id="p1-ay" value="280.405" step="0.001"
+                                    class="w-full bg-white/5 border border-white/10 rounded-2xl px-6 py-4 text-lg font-medium focus:border-emerald-500/50 focus:bg-white/10 transition-all duration-700">
+                                <div class="absolute top-1/2 -translate-y-1/2 right-4 text-xs text-white/30 uppercase">mm</div>
+                            </div>
+                        </div>
+                        <div class="space-y-3">
+                            <label class="text-sm font-medium text-white/60 uppercase tracking-wider">AZ</label>
+                            <div class="relative">
+                                <input type="number" id="p1-az" value="407.518" step="0.001"
+                                    class="w-full bg-white/5 border border-white/10 rounded-2xl px-6 py-4 text-lg font-medium focus:border-emerald-500/50 focus:bg-white/10 transition-all duration-700">
+                                <div class="absolute top-1/2 -translate-y-1/2 right-4 text-xs text-white/30 uppercase">mm</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="space-y-5 pt-2 border-t border-white/10">
+                    <h4 class="text-sm font-semibold text-white/60 uppercase tracking-wider pt-6">Sweep range</h4>
+                    <div class="grid grid-cols-1 md:grid-cols-4 gap-6 items-end">
+                        <div class="space-y-3">
+                            <label class="text-sm font-medium text-white/60 uppercase tracking-wider">G start</label>
+                            <input type="number" id="p1-g-start" value="0.0" step="0.001"
+                                class="w-full bg-white/5 border border-white/10 rounded-2xl px-6 py-4 text-lg font-medium focus:border-emerald-500/50 focus:bg-white/10 transition-all duration-700">
+                        </div>
+                        <div class="space-y-3">
+                            <label class="text-sm font-medium text-white/60 uppercase tracking-wider">G end</label>
+                            <input type="number" id="p1-g-end" value="1.0" step="0.001"
+                                class="w-full bg-white/5 border border-white/10 rounded-2xl px-6 py-4 text-lg font-medium focus:border-emerald-500/50 focus:bg-white/10 transition-all duration-700">
+                        </div>
+                        <div class="space-y-3">
+                            <label class="text-sm font-medium text-white/60 uppercase tracking-wider">Step</label>
+                            <input type="number" id="p1-g-step" value="0.1" step="0.001"
+                                class="w-full bg-white/5 border border-white/10 rounded-2xl px-6 py-4 text-lg font-medium focus:border-emerald-500/50 focus:bg-white/10 transition-all duration-700">
+                        </div>
+                        <button onclick="configureSweep()"
+                            class="bg-white text-black rounded-full px-8 py-4 font-medium button-magnetic">
+                            Build sweep
+                        </button>
+                    </div>
+                    <p id="p1-info" class="text-sm text-white/40 font-mono"></p>
+                </div>
+            </div>
+        </div>
+
+        <!-- Trial table -->
+        <div id="p1-table-card" class="hidden bg-white/5 backdrop-blur-xl rounded-[2rem] p-2 border border-white/10 shadow-2xl">
+            <div class="bg-[#0a0a0a] rounded-[calc(2rem-0.5rem)] p-6 md:p-8 shadow-[inset_0_1px_1px_rgba(255,255,255,0.1)] space-y-6">
+                <div class="flex flex-wrap items-center justify-between gap-4">
+                    <h4 class="text-sm font-semibold text-white/60 uppercase tracking-wider">Probe each G, then record the row</h4>
+                    <button onclick="analyzeSweep()"
+                        class="bg-gradient-to-r from-emerald-500 to-emerald-600 text-white rounded-full px-8 py-3 font-semibold button-magnetic shadow-2xl shadow-emerald-500/20">
+                        Analyze sweep
+                    </button>
+                </div>
+                <div class="overflow-x-auto">
+                    <table class="w-full text-sm">
+                        <thead>
+                            <tr class="text-white/40 text-[11px] uppercase tracking-wider border-b border-white/10">
+                                <th class="text-left py-3 pr-4 font-medium">#</th>
+                                <th class="text-left py-3 pr-4 font-medium">G</th>
+                                <th class="text-left py-3 pr-4 font-medium">A1 <span class="text-white/25">0&deg;</span></th>
+                                <th class="text-left py-3 pr-4 font-medium">A2 <span class="text-white/25">&minus;90&deg;</span></th>
+                                <th class="text-left py-3 pr-4 font-medium">B1 <span class="text-white/25">+90&deg;</span></th>
+                                <th class="text-left py-3 pr-4 font-medium">B2 <span class="text-white/25">final</span></th>
+                                <th class="text-right py-3 pr-4 font-medium">Centerline</th>
+                                <th class="text-right py-3 pr-4 font-medium">Variance</th>
+                                <th class="text-left py-3 pr-4 font-medium">Quality</th>
+                                <th class="py-3"></th>
+                            </tr>
+                        </thead>
+                        <tbody id="p1-tbody"></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+        <!-- Phase 1 results -->
+        <div id="p1-results" class="space-y-6"></div>
+    </section>
+
+    <!-- ============ PHASE 2 ============ -->
+    <section class="space-y-8" id="phase2">
+        <div class="space-y-3">
+            <span class="inline-block bg-purple-500/10 border border-purple-500/20 rounded-full px-3 py-1 text-[10px] uppercase tracking-[0.2em] font-medium text-purple-400">
+                Phase 2
+            </span>
+            <h2 class="text-5xl md:text-6xl font-bold tracking-tight">TZ / AY / AZ Refinement</h2>
+            <p class="text-lg text-white/50 max-w-3xl">
+                G is frozen at the Phase 1 winner. Now the master data moves: apply the suggested &Delta;, re-probe, repeat. Converged when the four readings sit on G, |A2&nbsp;&minus;&nbsp;B1|&nbsp;&le;&nbsp;0.02&nbsp;mm and centerline&nbsp;&le;&nbsp;0.01&nbsp;mm.
+            </p>
+        </div>
+
+        <div class="bg-white/5 backdrop-blur-xl rounded-[2rem] p-2 border border-white/10 shadow-2xl">
+            <div class="bg-[#0a0a0a] rounded-[calc(2rem-0.5rem)] p-8 md:p-12 shadow-[inset_0_1px_1px_rgba(255,255,255,0.1)] space-y-10">
+
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+                    <div class="space-y-3">
+                        <label class="text-sm font-medium text-white/60 uppercase tracking-wider">Optimal G <span class="text-emerald-400/70">from Phase 1</span></label>
+                        <div class="relative">
+                            <input type="number" id="p2-g" step="0.001" placeholder="1.000"
+                                class="w-full bg-emerald-500/5 border border-emerald-500/25 rounded-2xl px-6 py-4 text-lg font-medium focus:border-emerald-500/50 transition-all duration-700">
+                            <div class="absolute top-1/2 -translate-y-1/2 right-4 text-xs text-white/30 uppercase">mm</div>
+                        </div>
+                    </div>
+                    <div class="space-y-3">
+                        <label class="text-sm font-medium text-white/60 uppercase tracking-wider">Max iterations</label>
+                        <input type="number" id="p2-max" value="10" step="1"
+                            class="w-full bg-white/5 border border-white/10 rounded-2xl px-6 py-4 text-lg font-medium focus:border-emerald-500/50 focus:bg-white/10 transition-all duration-700">
+                    </div>
+                    <div class="space-y-3">
+                        <label class="text-sm font-medium text-white/60 uppercase tracking-wider">Threshold</label>
+                        <div class="relative">
+                            <input type="number" id="p2-threshold" value="0.01" step="0.001"
+                                class="w-full bg-white/5 border border-white/10 rounded-2xl px-6 py-4 text-lg font-medium focus:border-emerald-500/50 focus:bg-white/10 transition-all duration-700">
+                            <div class="absolute top-1/2 -translate-y-1/2 right-4 text-xs text-white/30 uppercase">mm</div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="space-y-5 pt-2 border-t border-white/10">
+                    <h4 class="text-sm font-semibold text-white/60 uppercase tracking-wider pt-6">Starting master data</h4>
+                    <div class="grid grid-cols-1 md:grid-cols-4 gap-6 items-end">
+                        <div class="space-y-3">
+                            <label class="text-sm font-medium text-white/60 uppercase tracking-wider">TZ</label>
+                            <input type="number" id="p2-tz0" value="607.610" step="0.001"
+                                class="w-full bg-white/5 border border-white/10 rounded-2xl px-6 py-4 text-lg font-medium focus:border-emerald-500/50 focus:bg-white/10 transition-all duration-700">
+                        </div>
+                        <div class="space-y-3">
+                            <label class="text-sm font-medium text-white/60 uppercase tracking-wider">AY</label>
+                            <input type="number" id="p2-ay0" value="280.400" step="0.001"
+                                class="w-full bg-white/5 border border-white/10 rounded-2xl px-6 py-4 text-lg font-medium focus:border-emerald-500/50 focus:bg-white/10 transition-all duration-700">
+                        </div>
+                        <div class="space-y-3">
+                            <label class="text-sm font-medium text-white/60 uppercase tracking-wider">AZ</label>
+                            <input type="number" id="p2-az0" value="407.660" step="0.001"
+                                class="w-full bg-white/5 border border-white/10 rounded-2xl px-6 py-4 text-lg font-medium focus:border-emerald-500/50 focus:bg-white/10 transition-all duration-700">
+                        </div>
+                        <button onclick="configureRefinement()"
+                            class="bg-white text-black rounded-full px-8 py-4 font-medium button-magnetic">
+                            Open session
+                        </button>
+                    </div>
+                    <p id="p2-info" class="text-sm text-white/40 font-mono"></p>
+                </div>
+            </div>
+        </div>
+
+        <!-- Measurement round -->
+        <div id="p2-round" class="hidden bg-white/5 backdrop-blur-xl rounded-[2rem] p-2 border border-white/10 shadow-2xl">
+            <div class="bg-[#0a0a0a] rounded-[calc(2rem-0.5rem)] p-8 md:p-12 shadow-[inset_0_1px_1px_rgba(255,255,255,0.1)] space-y-10">
+
+                <div class="space-y-5">
+                    <h4 class="text-sm font-semibold text-white/60 uppercase tracking-wider">Master data currently on the control</h4>
+                    <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+                        <div class="space-y-3">
+                            <label class="text-sm font-medium text-white/60 uppercase tracking-wider">TZ</label>
+                            <input type="number" id="p2-tz" step="0.001"
+                                class="w-full bg-white/5 border border-white/10 rounded-2xl px-6 py-4 text-lg font-medium focus:border-emerald-500/50 focus:bg-white/10 transition-all duration-700">
+                        </div>
+                        <div class="space-y-3">
+                            <label class="text-sm font-medium text-white/60 uppercase tracking-wider">AY</label>
+                            <input type="number" id="p2-ay" step="0.001"
+                                class="w-full bg-white/5 border border-white/10 rounded-2xl px-6 py-4 text-lg font-medium focus:border-emerald-500/50 focus:bg-white/10 transition-all duration-700">
+                        </div>
+                        <div class="space-y-3">
+                            <label class="text-sm font-medium text-white/60 uppercase tracking-wider">AZ</label>
+                            <input type="number" id="p2-az" step="0.001"
+                                class="w-full bg-white/5 border border-white/10 rounded-2xl px-6 py-4 text-lg font-medium focus:border-emerald-500/50 focus:bg-white/10 transition-all duration-700">
+                        </div>
+                    </div>
+                </div>
+
+                <div class="space-y-5 pt-2 border-t border-white/10">
+                    <h4 class="text-sm font-semibold text-white/60 uppercase tracking-wider pt-6">Probe readings at this setting</h4>
+                    <div class="grid grid-cols-2 md:grid-cols-4 gap-6">
+                        <div class="space-y-3">
+                            <label class="text-sm font-medium text-white/60 uppercase tracking-wider">A1 <span class="text-white/30 normal-case">0&deg;</span></label>
+                            <input type="number" id="p2-A1" step="0.001" placeholder="0.98"
+                                class="w-full bg-white/5 border border-white/10 rounded-2xl px-6 py-4 text-lg font-medium focus:border-emerald-500/50 focus:bg-white/10 transition-all duration-700">
+                        </div>
+                        <div class="space-y-3">
+                            <label class="text-sm font-medium text-white/60 uppercase tracking-wider">A2 <span class="text-white/30 normal-case">&minus;90&deg;</span></label>
+                            <input type="number" id="p2-A2" step="0.001" placeholder="1.00"
+                                class="w-full bg-white/5 border border-white/10 rounded-2xl px-6 py-4 text-lg font-medium focus:border-emerald-500/50 focus:bg-white/10 transition-all duration-700">
+                        </div>
+                        <div class="space-y-3">
+                            <label class="text-sm font-medium text-white/60 uppercase tracking-wider">B1 <span class="text-white/30 normal-case">+90&deg;</span></label>
+                            <input type="number" id="p2-B1" step="0.001" placeholder="1.00"
+                                class="w-full bg-white/5 border border-white/10 rounded-2xl px-6 py-4 text-lg font-medium focus:border-emerald-500/50 focus:bg-white/10 transition-all duration-700">
+                        </div>
+                        <div class="space-y-3">
+                            <label class="text-sm font-medium text-white/60 uppercase tracking-wider">B2 <span class="text-white/30 normal-case">final</span></label>
+                            <input type="number" id="p2-B2" step="0.001" placeholder="1.01"
+                                class="w-full bg-white/5 border border-white/10 rounded-2xl px-6 py-4 text-lg font-medium focus:border-emerald-500/50 focus:bg-white/10 transition-all duration-700">
+                        </div>
+                    </div>
+
+                    <div class="flex flex-col md:flex-row gap-4 pt-2">
+                        <button onclick="recordIteration()"
+                            class="group bg-gradient-to-r from-emerald-500 to-emerald-600 text-white rounded-full px-10 py-4 font-semibold button-magnetic flex items-center justify-center gap-3 shadow-2xl shadow-emerald-500/20">
+                            <span>Record iteration</span>
+                            <div class="w-8 h-8 rounded-full bg-white/20 flex items-center justify-center transition-all duration-700 group-hover:translate-x-1">
+                                <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
+                                </svg>
+                            </div>
+                        </button>
+                        <button onclick="previewAnalysis()"
+                            class="bg-white/5 backdrop-blur-xl border border-white/10 rounded-full px-8 py-4 font-medium button-magnetic hover:bg-white/10">
+                            Preview without recording
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div id="p2-results" class="space-y-6"></div>
+    </section>
+</div>
+
+<footer class="border-t border-white/10 py-10 text-center text-sm text-white/30">
+    Centerline = (B1 &minus; A2) / 2 &middot; validated against 12 historical trials to 1e-12 mm
+</footer>
+
+<script>
+const API = 'http://127.0.0.1:5001';
+
+let sweepId = null;
+let gValues = [];
+let recorded = 0;
+let refinementId = null;
+let iterCount = 0;
+
+// ---------- helpers ----------
+async function api(method, path, body) {
+    const opts = { method, headers: { 'Content-Type': 'application/json' } };
+    if (body) opts.body = JSON.stringify(body);
+    const res = await fetch(API + path, opts);
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || ('HTTP ' + res.status));
+    return json;
+}
+
+function num(id) {
+    const v = parseFloat(document.getElementById(id).value);
+    return Number.isFinite(v) ? v : null;
+}
+
+function qualityColor(q) {
+    return {
+        excellent: 'text-emerald-400',
+        good:      'text-emerald-300',
+        fair:      'text-yellow-400',
+        poor:      'text-red-400'
+    }[q] || 'text-white/60';
+}
+
+function toast(msg, kind) {
+    const colors = {
+        error:   'bg-red-500/10 border-red-500/25 text-red-300',
+        success: 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300',
+        info:    'bg-white/5 border-white/15 text-white/70'
+    };
+    const el = document.createElement('div');
+    el.className = `fixed bottom-8 left-1/2 -translate-x-1/2 z-[60] backdrop-blur-xl border rounded-full px-6 py-3 text-sm shadow-2xl ${colors[kind] || colors.info}`;
+    el.textContent = msg;
+    document.body.appendChild(el);
+    setTimeout(() => { el.style.transition = 'opacity .4s'; el.style.opacity = '0'; }, 2600);
+    setTimeout(() => el.remove(), 3100);
+}
+
+// ---------- API health ----------
+(async function health() {
+    try {
+        await api('GET', '/api/health');
+        document.getElementById('api-dot').className = 'w-2 h-2 rounded-full bg-emerald-400 animate-pulse';
+    } catch {
+        document.getElementById('api-dot').className = 'w-2 h-2 rounded-full bg-red-400';
+        document.getElementById('api-banner').classList.remove('hidden');
+    }
+})();
+
+// ---------- Phase 1 ----------
+async function configureSweep() {
+    const tz = num('p1-tz'), ay = num('p1-ay'), az = num('p1-az');
+    const gs = num('p1-g-start'), ge = num('p1-g-end'), st = num('p1-g-step');
+
+    if ([tz, ay, az, gs, ge, st].some(v => v === null)) return toast('Fill in every baseline and range field', 'error');
+    if (st <= 0) return toast('Step must be greater than zero', 'error');
+    if (ge < gs) return toast('G end must be at or above G start', 'error');
+
+    try {
+        const r = await api('POST', '/api/phase1/g-sweep/configure', {
+            baseline_tz: tz, baseline_ay: ay, baseline_az: az,
+            g_start: gs, g_end: ge, g_step: st
+        });
+        sweepId = r.sweep_id;
+        gValues = r.g_values;
+        recorded = 0;
+        document.getElementById('p1-info').textContent =
+            `${r.sweep_id} · ${r.trial_count} trials queued`;
+        buildTable(r.g_values);
+        document.getElementById('p1-table-card').classList.remove('hidden');
+        document.getElementById('p1-results').innerHTML = '';
+        toast(`Sweep ready — ${r.trial_count} trials`, 'success');
+    } catch (e) {
+        toast(e.message, 'error');
+    }
+}
+
+function buildTable(vals) {
+    const tb = document.getElementById('p1-tbody');
+    tb.innerHTML = '';
+    vals.forEach((g, i) => {
+        const tr = document.createElement('tr');
+        tr.className = 'border-b border-white/5 hover:bg-white/[0.03] transition-colors';
+        tr.id = 'row-' + i;
+        const cell = 'w-20 bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-sm font-mono text-right focus:border-emerald-500/50 transition-all';
+        tr.innerHTML = `
+            <td class="py-3 pr-4 text-white/40">${i + 1}</td>
+            <td class="py-3 pr-4 font-mono text-white/80">${g.toFixed(3)}</td>
+            <td class="py-3 pr-4"><input type="number" step="0.001" class="${cell}" data-f="A1"></td>
+            <td class="py-3 pr-4"><input type="number" step="0.001" class="${cell}" data-f="A2"></td>
+            <td class="py-3 pr-4"><input type="number" step="0.001" class="${cell}" data-f="B1"></td>
+            <td class="py-3 pr-4"><input type="number" step="0.001" class="${cell}" data-f="B2"></td>
+            <td class="py-3 pr-4 text-right font-mono text-white/30" data-c="centerline">&mdash;</td>
+            <td class="py-3 pr-4 text-right font-mono text-white/30" data-c="variance">&mdash;</td>
+            <td class="py-3 pr-4" data-c="quality"><span class="text-white/30">&mdash;</span></td>
+            <td class="py-3 text-right">
+                <button onclick="recordTrial(${i}, ${g})"
+                    class="text-xs bg-white/10 hover:bg-white/20 border border-white/10 rounded-full px-4 py-1.5 transition-all">
+                    Record
+                </button>
+            </td>`;
+        tb.appendChild(tr);
+    });
+}
+
+async function recordTrial(i, g) {
+    if (!sweepId) return toast('Build the sweep first', 'error');
+    const row = document.getElementById('row-' + i);
+    const get = f => {
+        const v = parseFloat(row.querySelector(`[data-f="${f}"]`).value);
+        return Number.isFinite(v) ? v : null;
+    };
+    const A1 = get('A1'), A2 = get('A2'), B1 = get('B1'), B2 = get('B2');
+    if ([A1, A2, B1, B2].some(v => v === null)) return toast(`Row ${i + 1}: enter all four readings`, 'error');
+
+    try {
+        const r = await api('POST', '/api/phase1/g-sweep/record-trial', {
+            sweep_id: sweepId, g_value: g, measurement: { A1, A2, B1, B2 }
+        });
+        const c = row.querySelector('[data-c="centerline"]');
+        c.textContent = (r.centerline >= 0 ? '+' : '') + r.centerline.toFixed(4);
+        c.className = 'py-3 pr-4 text-right font-mono ' +
+            (Math.abs(r.centerline) < 1e-9 ? 'text-emerald-400' : 'text-white/70');
+        row.querySelector('[data-c="variance"]').textContent = r.variance.toFixed(3);
+        row.querySelector('[data-c="variance"]').className = 'py-3 pr-4 text-right font-mono text-white/70';
+        row.querySelector('[data-c="quality"]').innerHTML =
+            `<span class="${qualityColor(r.quality)} text-xs uppercase tracking-wider">${r.quality}</span>`;
+        row.classList.add('bg-emerald-500/[0.04]');
+        row.querySelector('button').outerHTML =
+            '<span class="text-emerald-400 text-sm">&#10003;</span>';
+        recorded++;
+    } catch (e) {
+        toast(e.message, 'error');
+    }
+}
+
+async function analyzeSweep() {
+    if (!sweepId) return toast('Build the sweep first', 'error');
+    if (recorded === 0) return toast('Record at least one trial', 'error');
+
+    try {
+        const r = await api('GET', `/api/phase1/g-sweep/results/${sweepId}`);
+        const rows = r.trials.slice().sort((a, b) => a.g_value - b.g_value);
+        const maxAbs = Math.max(...rows.map(t => Math.abs(t.centerline)), 1e-6);
+
+        const bars = rows.map(t => {
+            const pct = Math.min(100, (Math.abs(t.centerline) / maxAbs) * 100);
+            const win = Math.abs(t.g_value - r.optimal_g) < 1e-9;
+            return `
+                <div class="flex items-center gap-4">
+                    <span class="w-14 text-right font-mono text-sm ${win ? 'text-emerald-400' : 'text-white/40'}">${t.g_value.toFixed(2)}</span>
+                    <div class="flex-1 h-7 bg-white/5 rounded-lg overflow-hidden relative">
+                        <div class="h-full rounded-lg transition-all duration-1000 ${win ? 'bg-gradient-to-r from-emerald-500 to-emerald-400' : 'bg-white/15'}"
+                             style="width:${Math.max(pct, 1.5)}%"></div>
+                    </div>
+                    <span class="w-24 text-right font-mono text-sm ${win ? 'text-emerald-400' : 'text-white/50'}">${(t.centerline >= 0 ? '+' : '') + t.centerline.toFixed(4)}</span>
+                    <span class="w-20 text-right text-[11px] uppercase tracking-wider ${qualityColor(t.quality)}">${t.quality}</span>
+                </div>`;
+        }).join('');
+
+        document.getElementById('p1-results').innerHTML = `
+            <div class="bg-white/5 backdrop-blur-xl rounded-[2rem] p-2 border border-white/10 shadow-2xl animate-fade-in-up">
+                <div class="bg-[#0a0a0a] rounded-[calc(2rem-0.5rem)] p-8 md:p-12 shadow-[inset_0_1px_1px_rgba(255,255,255,0.1)] space-y-10">
+                    <div class="bg-gradient-to-br from-emerald-500/10 to-emerald-600/5 border border-emerald-500/20 rounded-3xl p-8">
+                        <div class="flex items-center justify-between gap-6 flex-wrap">
+                            <div>
+                                <p class="text-sm text-emerald-400/60 uppercase tracking-wider mb-2">Optimal G</p>
+                                <p class="text-6xl font-bold text-emerald-400">${r.optimal_g.toFixed(3)}<span class="text-2xl text-emerald-400/50 ml-2">mm</span></p>
+                            </div>
+                            <button onclick="sendToPhase2(${r.optimal_g})"
+                                class="group bg-white text-black rounded-full px-8 py-4 font-medium button-magnetic flex items-center gap-3">
+                                <span>Lock in &amp; go to Phase 2</span>
+                                <div class="w-8 h-8 rounded-full bg-black/10 flex items-center justify-center transition-all duration-700 group-hover:translate-x-1">
+                                    <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 8l4 4m0 0l-4 4m4-4H3"/>
+                                    </svg>
+                                </div>
+                            </button>
+                        </div>
+                        <p class="text-xs text-white/40 font-mono mt-6 leading-relaxed">${r.reasoning}</p>
+                    </div>
+                    <div class="space-y-4">
+                        <h4 class="text-sm font-semibold text-white/60 uppercase tracking-wider">Centerline distance from zero &mdash; shorter is better</h4>
+                        <div class="space-y-2">${bars}</div>
+                    </div>
+                </div>
+            </div>`;
+        document.getElementById('p1-results').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } catch (e) {
+        toast(e.message, 'error');
+    }
+}
+
+async function sendToPhase2(g) {
+    try {
+        await api('POST', '/api/phase1/g-sweep/select-optimal', { sweep_id: sweepId, g_value: g });
+        document.getElementById('p2-g').value = g.toFixed(3);
+        document.getElementById('phase2').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        toast(`G = ${g.toFixed(3)} mm locked in`, 'success');
+    } catch (e) {
+        toast(e.message, 'error');
+    }
+}
+
+// ---------- Phase 2 ----------
+async function configureRefinement() {
+    const g = num('p2-g'), tz = num('p2-tz0'), ay = num('p2-ay0'), az = num('p2-az0');
+    const max = num('p2-max'), th = num('p2-threshold');
+    if ([g, tz, ay, az].some(v => v === null)) return toast('Fill in G and the starting master data', 'error');
+
+    try {
+        const r = await api('POST', '/api/phase2/configure', {
+            optimal_g: g, initial_tz: tz, initial_ay: ay, initial_az: az,
+            max_iterations: max || 10, convergence_threshold: th || 0.01
+        });
+        refinementId = r.refinement_id;
+        iterCount = 0;
+        document.getElementById('p2-info').textContent =
+            `${r.refinement_id} · G fixed at ${g.toFixed(3)} mm · max ${r.max_iterations} iterations`;
+        document.getElementById('p2-tz').value = tz.toFixed(3);
+        document.getElementById('p2-ay').value = ay.toFixed(3);
+        document.getElementById('p2-az').value = az.toFixed(3);
+        document.getElementById('p2-round').classList.remove('hidden');
+        document.getElementById('p2-results').innerHTML = '';
+        toast('Refinement session open', 'success');
+    } catch (e) {
+        toast(e.message, 'error');
+    }
+}
+
+function readRound() {
+    const vals = {
+        tz: num('p2-tz'), ay: num('p2-ay'), az: num('p2-az'),
+        A1: num('p2-A1'), A2: num('p2-A2'), B1: num('p2-B1'), B2: num('p2-B2')
+    };
+    return Object.values(vals).some(v => v === null) ? null : vals;
+}
+
+async function previewAnalysis() {
+    if (!refinementId) return toast('Open a session first', 'error');
+    const v = readRound();
+    if (!v) return toast('Fill in the master data and all four readings', 'error');
+    try {
+        const r = await api('POST', '/api/phase2/analyze', {
+            refinement_id: refinementId, tz: v.tz, ay: v.ay, az: v.az,
+            measurement: { A1: v.A1, A2: v.A2, B1: v.B1, B2: v.B2 }
+        });
+        renderRound(r, null);
+    } catch (e) {
+        toast(e.message, 'error');
+    }
+}
+
+async function recordIteration() {
+    if (!refinementId) return toast('Open a session first', 'error');
+    const v = readRound();
+    if (!v) return toast('Fill in the master data and all four readings', 'error');
+    try {
+        const r = await api('POST', '/api/phase2/refine/iterate', {
+            refinement_id: refinementId, tz: v.tz, ay: v.ay, az: v.az,
+            measurement: { A1: v.A1, A2: v.A2, B1: v.B1, B2: v.B2 }
+        });
+        iterCount = r.iteration;
+        renderRound(r, r.iteration);
+
+        if (r.converged) {
+            toast(`Converged at iteration ${r.iteration}`, 'success');
+        } else if (r.next_tz !== null) {
+            document.getElementById('p2-tz').value = r.next_tz.toFixed(4);
+            document.getElementById('p2-ay').value = r.next_ay.toFixed(4);
+            document.getElementById('p2-az').value = r.next_az.toFixed(4);
+            ['p2-A1', 'p2-A2', 'p2-B1', 'p2-B2'].forEach(id => document.getElementById(id).value = '');
+            toast('Master data advanced — re-probe and record again', 'info');
+        }
+    } catch (e) {
+        toast(e.message, 'error');
+    }
+}
+
+function renderRound(r, iteration) {
+    const m = r.quality_metrics || r;
+    const centerline = r.centerline;
+    const variance = m.variance;
+    const rotation = m.rotation_match;
+    const quality = r.quality || m.overall_quality;
+
+    const gate = (label, val, limit, unit) => {
+        const ok = val <= limit;
+        return `
+            <div class="flex items-center justify-between py-2.5 border-b border-white/5">
+                <span class="text-white/50 text-sm">${label}</span>
+                <span class="flex items-center gap-3">
+                    <span class="font-mono ${ok ? 'text-emerald-400' : 'text-yellow-400'}">${val.toFixed(4)} ${unit}</span>
+                    <span class="text-[10px] uppercase tracking-wider ${ok ? 'text-emerald-400/60' : 'text-yellow-400/60'}">${ok ? 'pass' : 'over'}</span>
+                </span>
+            </div>`;
+    };
+
+    const adj = r.suggested_adjustment;
+    const nextTz = adj ? adj.next_tz : r.next_tz;
+    const nextAy = adj ? adj.next_ay : r.next_ay;
+    const nextAz = adj ? adj.next_az : r.next_az;
+    const dTz = adj ? adj.delta_tz : r.delta_tz;
+    const dAy = adj ? adj.delta_ay : r.delta_ay;
+    const dAz = adj ? adj.delta_az : r.delta_az;
+
+    const deltaRow = (name, d, next) => `
+        <div class="flex items-center justify-between py-2.5 border-b border-white/5">
+            <span class="text-white/50 text-sm">${name}</span>
+            <span class="font-mono text-sm">
+                <span class="${d >= 0 ? 'text-cyan-300' : 'text-orange-300'}">${d >= 0 ? '+' : ''}${d.toFixed(4)}</span>
+                <span class="text-white/30 mx-2">&rarr;</span>
+                <span class="text-white">${next.toFixed(4)}</span>
+            </span>
+        </div>`;
+
+    const verdict = r.converged
+        ? `<div class="bg-gradient-to-br from-emerald-500/10 to-emerald-600/5 border border-emerald-500/20 rounded-3xl p-8">
+               <div class="flex items-center justify-between gap-6 flex-wrap">
+                   <div>
+                       <p class="text-sm text-emerald-400/60 uppercase tracking-wider mb-2">Axis centred</p>
+                       <p class="text-5xl font-bold text-emerald-400">${(centerline >= 0 ? '+' : '') + centerline.toFixed(6)}<span class="text-xl text-emerald-400/50 ml-2">mm</span></p>
+                   </div>
+                   <div class="w-16 h-16 rounded-full bg-emerald-500/20 flex items-center justify-center">
+                       <svg class="w-8 h-8 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                       </svg>
+                   </div>
+               </div>
+               <p class="text-xs text-white/40 font-mono mt-6">${r.convergence_reason || ''}</p>
+           </div>`
+        : `<div class="bg-yellow-500/[0.07] border border-yellow-500/20 rounded-3xl p-8 space-y-6">
+               <div>
+                   <p class="text-sm text-yellow-400/60 uppercase tracking-wider mb-2">Not centred yet</p>
+                   <p class="text-5xl font-bold text-yellow-400">${(centerline >= 0 ? '+' : '') + centerline.toFixed(6)}<span class="text-xl text-yellow-400/50 ml-2">mm</span></p>
+                   <p class="text-xs text-white/40 font-mono mt-4">${r.convergence_reason || ''}</p>
+               </div>
+               ${dTz !== null && dTz !== undefined ? `
+               <div class="pt-2 border-t border-white/10">
+                   <h4 class="text-sm font-semibold text-white/60 uppercase tracking-wider pt-4 pb-2">Suggested master data</h4>
+                   ${deltaRow('TZ', dTz, nextTz)}
+                   ${deltaRow('AY', dAy, nextAy)}
+                   ${deltaRow('AZ', dAz, nextAz)}
+               </div>` : ''}
+           </div>`;
+
+    const card = `
+        <div class="bg-white/5 backdrop-blur-xl rounded-[2rem] p-2 border border-white/10 shadow-2xl animate-fade-in-up">
+            <div class="bg-[#0a0a0a] rounded-[calc(2rem-0.5rem)] p-8 md:p-12 shadow-[inset_0_1px_1px_rgba(255,255,255,0.1)] space-y-8">
+                <div class="flex items-center gap-3 pb-6 border-b border-white/10">
+                    <div class="w-12 h-12 rounded-full ${r.converged ? 'bg-emerald-500/20' : 'bg-yellow-500/20'} flex items-center justify-center">
+                        <span class="text-xl font-bold ${r.converged ? 'text-emerald-400' : 'text-yellow-400'}">${iteration !== null ? iteration : '~'}</span>
+                    </div>
+                    <h3 class="text-2xl font-bold">${iteration !== null ? 'Iteration ' + iteration : 'Preview'}</h3>
+                    <span class="ml-auto text-xs uppercase tracking-wider ${qualityColor(quality)}">${quality}</span>
+                </div>
+                ${verdict}
+                <div class="space-y-1">
+                    <h4 class="text-sm font-semibold text-white/60 uppercase tracking-wider mb-3">Quality gates</h4>
+                    ${gate('Variance', variance, 0.05, 'mm')}
+                    ${gate('Rotation match |A2 &minus; B1|', rotation, 0.02, 'mm')}
+                    ${gate('Centerline from zero', Math.abs(centerline), 0.01, 'mm')}
+                </div>
+            </div>
+        </div>`;
+
+    const box = document.getElementById('p2-results');
+    box.insertAdjacentHTML('afterbegin', card);
+    box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+// ---------- historical loader ----------
+async function loadHistorical() {
+    try {
+        const h = await api('GET', '/api/historical-trials');
+        const trials = h.trials;
+        if (!trials || !trials.length) return toast('No historical trials found', 'error');
+
+        const p = h.metadata && trials[0].outputs ? trials[0].outputs : null;
+        if (p) {
+            document.getElementById('p1-tz').value = p.TZ;
+            document.getElementById('p1-ay').value = p.AY;
+            document.getElementById('p1-az').value = p.AZ;
+        }
+
+        const gs = trials.map(t => t.input.calibration_offset_G);
+        document.getElementById('p1-g-start').value = Math.min(...gs);
+        document.getElementById('p1-g-end').value = Math.max(...gs);
+        document.getElementById('p1-g-step').value = 0.1;
+
+        await configureSweep();
+
+        // Overwrite the generated rows with the real recorded trials.
+        gValues = gs;
+        buildTable(gs);
+        trials.forEach((t, i) => {
+            const row = document.getElementById('row-' + i);
+            const m = t.measurements;
+            row.querySelector('[data-f="A1"]').value = m.A1;
+            row.querySelector('[data-f="A2"]').value = m.A2;
+            row.querySelector('[data-f="B1"]').value = m.B1;
+            row.querySelector('[data-f="B2"]').value = m.B2;
+            row.querySelector('button').setAttribute(
+                'onclick', `recordTrial(${i}, ${t.input.calibration_offset_G})`);
+        });
+
+        document.getElementById('phase1').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        toast(`${trials.length} historical trials loaded — hit Record on each row`, 'success');
+    } catch (e) {
+        toast(e.message, 'error');
+    }
+}
+</script>
+</body>
+</html>
