@@ -41,6 +41,7 @@ from src.calibration.estimator import (
     AxisLocks,
     ToolLock,
     estimate_master_data,
+    evaluate_candidate,
 )
 from src.calibration.solver import solve_correction, recommend_next_action
 from src.calibration.store import RunStore
@@ -338,6 +339,74 @@ class CalibrationService:
             "min_test_cases": MIN_TEST_CASES,
             "toolkit": self._toolkit_reference(),
         }
+
+    # -- adjust ------------------------------------------------------------- #
+
+    def adjust(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Score a hand-adjusted master data set against the measured rounds.
+
+        The operator nudges TZ, AY or AZ and asks "would these values have produced
+        the readings I actually got?".  Stateless, like `estimate`, and it runs the
+        same forward model the estimator inverts, so the answer here can never
+        contradict the fit.
+        """
+        raw_cases = payload.get("test_cases")
+        if not isinstance(raw_cases, list):
+            raise ValidationError(
+                "expected a list of test cases",
+                {"test_cases": "required, must be a list"},
+            )
+
+        trials: List[Trial] = []
+        errors: Dict[str, str] = {}
+        for position, entry in enumerate(raw_cases, start=1):
+            if not isinstance(entry, dict):
+                errors[f"test_cases.{position}"] = "expected an object"
+                continue
+            try:
+                trials.append(Trial.from_payload(entry))
+            except ValidationError as exc:
+                for name, message in (exc.fields or {}).items():
+                    errors[f"test_cases.{position}.{name}"] = message
+
+        if errors:
+            raise ValidationError("some test cases are incomplete", errors)
+
+        candidate = self._parse_candidate(payload.get("candidate"))
+        return {
+            "adjust": evaluate_candidate(trials, candidate),
+            "min_test_cases": MIN_TEST_CASES,
+        }
+
+    @staticmethod
+    def _parse_candidate(raw: Any) -> Dict[str, float]:
+        """All three axes are required: a partial candidate predicts nothing."""
+        if not isinstance(raw, dict):
+            raise ValidationError(
+                "candidate must be an object with TZ, AY and AZ",
+                {"candidate": "expected an object like {\"TZ\": 607.681, ...}"},
+            )
+
+        errors: Dict[str, str] = {}
+        values: Dict[str, float] = {}
+        for name in PARAMETERS:
+            entry = raw.get(name)
+            if entry in (None, ""):
+                errors[f"candidate.{name}"] = "required"
+                continue
+            try:
+                value = float(entry)
+            except (TypeError, ValueError):
+                errors[f"candidate.{name}"] = "must be a number"
+                continue
+            if value != value or value in (float("inf"), float("-inf")):
+                errors[f"candidate.{name}"] = "must be a finite number"
+                continue
+            values[name] = value
+
+        if errors:
+            raise ValidationError("the candidate master data is not usable", errors)
+        return values
 
     # -- lock parsing ------------------------------------------------------- #
 

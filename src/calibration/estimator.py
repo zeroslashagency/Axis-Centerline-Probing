@@ -161,7 +161,10 @@ __all__ = [
     "ToolLock",
     "Estimate",
     "decompose_readings",
+    "pooled_sigma",
     "normal_quantile",
+    "predict_readings",
+    "evaluate_candidate",
     "estimate_master_data",
 ]
 
@@ -194,9 +197,83 @@ MIN_TEST_CASES = 5
 #: dial indicators used in this procedure.
 SIGMA_FLOOR = 0.001
 
+#: Fraction of the POOLED scatter below which no single round's sigma may fall.
+#:
+#: This exists because of a real, reproduced failure.  A round's sigma was taken
+#: from its own drift alone: sigma_i = |B2 - A1| / sqrt(2).  That is a variance
+#: estimate with ONE degree of freedom, and the sampling distribution of such an
+#: estimate is chi with 1 dof -- its own relative standard error is sqrt(2), i.e.
+#: 141%.  Treating it as an oracle is not a small approximation, it is using a
+#: number that is wrong by a factor of two most of the time.
+#:
+#: The pathological case is not hypothetical.  Five real rounds, one of which
+#: repeated its zero station exactly (drift = 0.000).  Its sigma hit the 1 micron
+#: instrument floor, so its weight became 1/(0.001)^2 = 1e6, while a round with
+#: 60 microns of drift got 556.  One round carried 1800 times the influence of
+#: another, the fit collapsed onto it, and the tool reported +/-3.3 microns of
+#: confidence on rounds that disagreed with each other by 250 microns.
+#:
+#: The fix is to pool.  The pooled estimate
+#:
+#:     s_pooled = sqrt( sum(drift_i^2) / (2N) )
+#:
+#: has N degrees of freedom instead of one (GUM JCGM 100:2008 sec. 4.2 on Type A
+#: evaluation; ISO 5725-2:2019 sec. 6.4 on pooling within-condition variances).
+#: Each round's sigma is then floored at a fraction of it, which is a cheap
+#: stand-in for shrinking each estimate toward the pooled value -- the
+#: James-Stein idea without the iteration, which matters in stdlib Python.
+#:
+#: At 0.5 a round can be weighted at most 4x the pooled variance, so a lucky zero
+#: drift buys a modest advantage instead of a monopoly.  A genuinely repeatable
+#: round is still trusted more than a sloppy one; it just cannot silence the rest.
+POOLED_SIGMA_FRACTION = 0.5
+
 #: Huber threshold in units of sigma.  1.345 is the standard choice giving 95%
 #: efficiency against Gaussian noise while bounding an outlier's influence.
 HUBER_K = 1.345
+
+#: Reduced chi-square band that counts as "consistent with the assumed scatter".
+#:
+#: chi2/dof has expectation 1 when the sigmas are right.  Above the band the
+#: rounds disagree by more than their own repeatability explains; below it the
+#: sigmas are too pessimistic.  The band is deliberately wide because at the dof
+#: this tool works with (12 for five rounds) the chi-square distribution itself is
+#: broad: the 95% interval for chi2/12 is roughly [0.44, 1.75].
+CHI2_ACCEPTABLE = (0.4, 1.8)
+
+#: Birge ratio above which the reported uncertainty is inflated.
+#:
+#: R_B = sqrt(chi2/dof) (Birge 1932).  When it exceeds one, the data are
+#: internally inconsistent and national metrology institutes multiply the
+#: standard error by R_B rather than pretending the disagreement is absent --
+#: CODATA does exactly this for the fundamental constants.  The result is called
+#: the externally consistent uncertainty, and it is the one an operator should
+#: make a decision on.
+BIRGE_INFLATION_THRESHOLD = 1.0
+
+#: Reproducibility-to-repeatability ratio beyond which the set is called unstable.
+#:
+#: Two is generous: it says the round-to-round scatter may be twice each round's
+#: own repeatability before the setup is called into question.  ISO 5725-2 treats
+#: these as distinct variance components for exactly this reason, and ISO 230-2
+#: Annex B applies the same separation to machine tool axes.
+REPRODUCIBILITY_RATIO_LIMIT = 2.0
+
+#: How many times the measurement noise a leave-one-out prediction may miss by.
+#:
+#: Cross-validation answers the operator's actual question -- "if I probe again
+#: tomorrow, will it agree?" -- by refitting without each round and predicting the
+#: round that was held out (Allen 1974, PRESS).  The miss is scored against what
+#: measurement noise alone would produce, sigma * sqrt(1 + 1/(N-1)), so a ratio of
+#: 1 means the rounds predict each other as well as the indicator permits.
+#:
+#: Three allows for genuine slack -- setups are not laboratory conditions -- while
+#: still catching a set whose rounds are not measuring the same geometry.
+#:
+#: Predictive R-squared was tried first and rejected: it scores the fit against
+#: "just average the rounds", which is an excellent null model when every round
+#: measures the same unchanging truth, so clean data scored below zero.
+LOO_RATIO_LIMIT = 3.0
 
 #: Test cases needed before ANY row is accused of being an outlier.
 #:
@@ -356,8 +433,39 @@ class ModeDecomposition:
         return asdict(self)
 
 
-def decompose_readings(a1: float, a2: float, b1: float, b2: float) -> ModeDecomposition:
-    """Project (A1, A2, B1, B2) onto the orthogonal physical mode basis."""
+def pooled_sigma(drifts: Sequence[float]) -> float:
+    """Pooled within-round scatter, mm, from every round's drift at once.
+
+        s_pooled = sqrt( sum(drift_i^2) / (2N) )
+
+    Each drift is a difference of two draws of the same noise process, so it
+    carries 2 sigma^2; summing over N rounds and dividing by 2N gives a variance
+    estimate with N degrees of freedom instead of the single degree of freedom one
+    round can offer (GUM sec. 4.2; ISO 5725-2 sec. 6.4).
+
+    This is the number the per-round sigmas are floored against, and it is also
+    the honest figure to report as "repeatability" for the whole set.
+    """
+    values = [float(d) for d in drifts]
+    if not values:
+        return SIGMA_FLOOR
+    return math.sqrt(sum(d * d for d in values) / (2.0 * len(values)))
+
+
+def decompose_readings(
+    a1: float,
+    a2: float,
+    b1: float,
+    b2: float,
+    sigma_floor: float = SIGMA_FLOOR,
+) -> ModeDecomposition:
+    """Project (A1, A2, B1, B2) onto the orthogonal physical mode basis.
+
+    `sigma_floor` is the smallest sigma this round may claim.  The default is the
+    indicator resolution, which is right when one round is all there is; the
+    estimator passes the pooled floor instead, so a round that happened to repeat
+    exactly cannot claim near-perfect precision on the strength of one number.
+    """
     common = (a1 + a2 + b1 + b2) / 4.0
     differential = (b1 - a2) / 2.0
     symmetry = ((a1 + b2) - (a2 + b1)) / 4.0
@@ -365,7 +473,7 @@ def decompose_readings(a1: float, a2: float, b1: float, b2: float) -> ModeDecomp
 
     # A1 and B2 are the same station.  Their difference is 2 draws of the same
     # noise process, so sigma = |difference| / sqrt(2).
-    sigma = max(abs(drift) / math.sqrt(2.0), SIGMA_FLOOR)
+    sigma = max(abs(drift) / math.sqrt(2.0), sigma_floor, SIGMA_FLOOR)
 
     return ModeDecomposition(
         common=common,
@@ -574,6 +682,16 @@ class Estimate:
     #: Everything the charts need, precomputed server-side so the browser draws
     #: rather than derives.
     diagnostics: Dict[str, Any] = field(default_factory=dict)
+    #: Whether this answer can be trusted, and on what evidence.  Reduced
+    #: chi-square, Birge ratio, variance components, cross-validation, prediction
+    #: intervals, and a plain-language verdict.  This is the section that answers
+    #: "how do I know this number is right".
+    validation: Dict[str, Any] = field(default_factory=dict)
+    #: Standard error inflated by the Birge ratio when the rounds disagree with
+    #: each other.  Equal to `standard_error` when the set is consistent.  This is
+    #: the figure to make a decision on.
+    standard_error_external: Dict[str, float] = field(default_factory=dict)
+    interval95_external: Dict[str, List[float]] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -804,9 +922,9 @@ def estimate_master_data(
     declares a nominal reference tool reading R and reports which rounds drifted
     from it -- R itself is never fitted, because it is perfectly aliased with TZ.
     """
-    usable: List[Tuple[int, Trial, ModeDecomposition, Dict[str, float]]] = []
     notes: List[str] = []
 
+    anchored: List[Tuple[int, Trial, Dict[str, float]]] = []
     for position, trial in enumerate(trials, start=1):
         loaded = _loaded_master(trial)
         if loaded is None:
@@ -816,15 +934,31 @@ def estimate_master_data(
                 f"excluded from the fit."
             )
             continue
-        readings = trial.readings
-        usable.append(
-            (
-                position,
-                trial,
-                decompose_readings(readings.A1, readings.A2, readings.B1, readings.B2),
-                loaded,
-            )
+        anchored.append((position, trial, loaded))
+
+    # Pool the within-round scatter BEFORE decomposing, so every round is judged
+    # against the whole set's repeatability rather than its own single drift
+    # reading.  See POOLED_SIGMA_FRACTION for the failure this prevents.
+    repeatability = pooled_sigma(
+        [trial.readings.B2 - trial.readings.A1 for _, trial, _ in anchored]
+    )
+    sigma_floor = max(POOLED_SIGMA_FRACTION * repeatability, SIGMA_FLOOR)
+
+    usable: List[Tuple[int, Trial, ModeDecomposition, Dict[str, float]]] = [
+        (
+            position,
+            trial,
+            decompose_readings(
+                trial.readings.A1,
+                trial.readings.A2,
+                trial.readings.B1,
+                trial.readings.B2,
+                sigma_floor=sigma_floor,
+            ),
+            loaded,
         )
+        for position, trial, loaded in anchored
+    ]
 
     if len(usable) < min_cases:
         raise ValidationError(
@@ -1053,6 +1187,68 @@ def estimate_master_data(
     lock_f_test = _lock_f_test(locked_values, fit, free_fit, notes)
     tool_diagnostics = _tool_diagnostics(usable, tool_lock, notes)
 
+    # ---- validation: can this answer be trusted? -------------------------- #
+    weighted_ssr_free = sum(
+        (1.0 / (sigmas[index] ** 2)) * fit.huber[index] * residuals[index] ** 2
+        for index, (_, name) in enumerate(labels)
+        if name not in locked_values
+    )
+    consistency = _consistency(
+        weighted_ssr_free, dof, standard_error, master, locked_values
+    )
+    components = _variance_components(
+        usable, labels, residuals, repeatability, len(fit.free_names)
+    )
+    cross_validation = _cross_validate(
+        usable, labels, targets, sigmas, locked_values, master
+    )
+    # Residual scatter in millimetres, over the rows the free parameters were
+    # actually fitted from.  This is the process noise a verification round will
+    # see, so it -- not the weighted variance scale -- sets the prediction band.
+    free_residuals = [
+        residuals[index]
+        for index, (_, name) in enumerate(labels)
+        if name not in locked_values
+    ]
+    residual_sigma_mm = (
+        math.sqrt(sum(r * r for r in free_residuals) / dof)
+        if dof > 0 and free_residuals
+        else 0.0
+    )
+    prediction = _prediction_interval(
+        master, standard_error, residual_sigma_mm, dof, len(usable), locked_values
+    )
+
+    if consistency["inflated"]:
+        notes.append(
+            f"The rounds disagree with each other by more than their own "
+            f"repeatability explains (chi2/dof = "
+            f"{consistency['reduced_chi_square']:.1f}). Every error bar has been "
+            f"widened by {consistency['inflation']:.1f}x to reflect that; use the "
+            f"wider figure when deciding whether to key these values in."
+        )
+    if not components["stable"]:
+        notes.append(
+            f"Repeatability within a round is {components['repeatability']*1000:.1f} "
+            f"um but the rounds reproduce each other only to "
+            f"{components['reproducibility']*1000:.1f} um. Something changes between "
+            f"rounds -- indicator re-seating, thermal growth, or the master data not "
+            f"actually being keyed in."
+        )
+    if cross_validation.get("available") and not cross_validation["trustworthy"]:
+        worst = cross_validation.get("worst")
+        notes.append(
+            "Leaving one round out and predicting it from the others "
+            + (
+                f"misses by up to {worst['error']*1000:.0f} um (test case "
+                f"{worst['position']}). "
+                if worst
+                else ""
+            )
+            + "The rounds are not measuring the same geometry, so treat the fitted "
+            "values as provisional and take more rounds."
+        )
+
     if locked_values:
         held = ", ".join(
             f"{name} = {value:.4f}" for name, value in sorted(locked_values.items())
@@ -1075,6 +1271,9 @@ def estimate_master_data(
         master=master,
         standard_error=standard_error,
         interval95=interval95,
+        targets=targets,
+        repeatability=repeatability,
+        cross_validation=cross_validation,
     )
 
     return Estimate(
@@ -1103,6 +1302,23 @@ def estimate_master_data(
         tool_lock=tool_lock.to_dict(),
         tool_diagnostics=tool_diagnostics,
         diagnostics=diagnostics,
+        validation={
+            "verdict": _verdict(
+                consistency,
+                components,
+                cross_validation,
+                tool_diagnostics,
+                outliers,
+                inconsistent,
+                dof,
+            ),
+            "consistency": consistency,
+            "variance_components": components,
+            "cross_validation": cross_validation,
+            "prediction": prediction,
+        },
+        standard_error_external=consistency["standard_error_external"],
+        interval95_external=consistency["interval95_external"],
     )
 
 
@@ -1332,6 +1548,692 @@ def _tool_diagnostics(
 
 
 # --------------------------------------------------------------------------- #
+# Validation: can this answer be trusted?
+# --------------------------------------------------------------------------- #
+#: F critical values at 95%, F(numerator dof, denominator dof), for the small
+#: designs this tool sees.  Interpolating a table beats shipping a distribution.
+_F_TABLE: Dict[Tuple[int, int], float] = {
+    (1, 2): 18.51, (1, 3): 10.13, (1, 4): 7.71, (1, 5): 6.61, (1, 6): 5.99,
+    (2, 3): 9.55, (2, 4): 6.94, (2, 5): 5.79, (2, 6): 5.14, (2, 8): 4.46,
+    (3, 4): 6.59, (3, 5): 5.41, (3, 6): 4.76, (3, 8): 4.07, (3, 10): 3.71,
+    (4, 5): 5.19, (4, 6): 4.53, (4, 8): 3.84, (4, 10): 3.48, (4, 12): 3.26,
+    (5, 6): 4.39, (5, 8): 3.69, (5, 10): 3.33, (5, 12): 3.11, (5, 15): 2.90,
+    (6, 8): 3.58, (6, 10): 3.22, (6, 12): 3.00, (6, 15): 2.79, (6, 20): 2.60,
+    (8, 10): 3.07, (8, 12): 2.85, (8, 15): 2.64, (8, 20): 2.45, (8, 30): 2.27,
+    (10, 12): 2.75, (10, 15): 2.54, (10, 20): 2.35, (10, 30): 2.16,
+    (12, 15): 2.48, (12, 20): 2.28, (12, 30): 2.09,
+    (15, 20): 2.20, (15, 30): 2.01, (20, 30): 1.93,
+}
+
+
+def _f_critical(numerator: int, denominator: int) -> float:
+    """95% F critical value, conservative (larger) when the exact pair is absent.
+
+    Rounding UP the critical value makes the consistency test harder to fail, so
+    an operator is never told their rounds disagree on the strength of a table
+    lookup that had to be approximated.
+    """
+    if numerator <= 0 or denominator <= 0:
+        return float("inf")
+
+    exact = _F_TABLE.get((numerator, denominator))
+    if exact is not None:
+        return exact
+
+    candidates = [
+        value
+        for (num, den), value in _F_TABLE.items()
+        if num <= numerator and den <= denominator
+    ]
+    if candidates:
+        return max(candidates)
+    return max(_F_TABLE.values())
+
+
+def _consistency(
+    weighted_ssr: float,
+    dof: int,
+    standard_error: Dict[str, float],
+    master: Dict[str, float],
+    locked_values: Dict[str, float],
+) -> Dict[str, Any]:
+    """Reduced chi-square, the Birge ratio, and the externally consistent error.
+
+    chi2/dof has expectation 1 when the assumed sigmas are correct.  Above 1 the
+    rounds scatter by more than their own repeatability accounts for; the Birge
+    ratio R_B = sqrt(chi2/dof) (Birge 1932) says by how much, and multiplying the
+    standard error by it gives the EXTERNALLY consistent uncertainty.
+
+    This is what CODATA does with disagreeing measurements of a physical constant,
+    and it is the honest thing to put in front of an operator: the alternative is
+    a tight interval that the data do not support.
+    """
+    reduced = (weighted_ssr / dof) if dof > 0 else None
+    birge = math.sqrt(reduced) if reduced is not None and reduced > 0 else None
+
+    low, high = CHI2_ACCEPTABLE
+    if reduced is None:
+        consistent = True
+        reading = "not enough test cases to judge consistency"
+    elif reduced > high:
+        consistent = False
+        reading = (
+            f"the rounds scatter {birge:.1f} times more than their own "
+            f"repeatability explains"
+        )
+    elif reduced < low:
+        consistent = True
+        reading = (
+            "the fit is tighter than the assumed scatter, so the error bars are "
+            "conservative"
+        )
+    else:
+        consistent = True
+        reading = "the scatter matches what the readings' own repeatability predicts"
+
+    inflation = (
+        birge if birge is not None and birge > BIRGE_INFLATION_THRESHOLD else 1.0
+    )
+
+    external: Dict[str, float] = {}
+    interval_external: Dict[str, List[float]] = {}
+    t_crit = _t_critical(dof)
+    for name in PARAMETERS:
+        err = standard_error[name] * inflation
+        external[name] = err
+        if name in locked_values:
+            interval_external[name] = [master[name], master[name]]
+        elif math.isfinite(t_crit):
+            half = t_crit * err
+            interval_external[name] = [master[name] - half, master[name] + half]
+        else:
+            interval_external[name] = [float("-inf"), float("inf")]
+
+    return {
+        "reduced_chi_square": reduced,
+        "birge_ratio": birge,
+        "acceptable_range": [low, high],
+        "consistent": consistent,
+        "reading": reading,
+        "inflation": inflation,
+        "inflated": inflation > 1.0,
+        "standard_error_external": external,
+        "interval95_external": interval_external,
+    }
+
+
+def _variance_components(
+    usable: Sequence[Tuple[int, Trial, ModeDecomposition, Dict[str, float]]],
+    labels: Sequence[Tuple[int, str]],
+    residuals: Sequence[float],
+    repeatability: float,
+    n_free: int,
+) -> Dict[str, Any]:
+    """Split the scatter into within-round and between-round components.
+
+    Two different things get called "precision" and conflating them is how a tool
+    ends up sounding confident about an unstable setup:
+
+      * REPEATABILITY (within round): how well the same station repeats inside one
+        round.  Measured by the drift mode, pooled across rounds.
+      * REPRODUCIBILITY (between rounds): how well two rounds agree with each
+        other.  Measured by the fit residuals.
+
+    ISO 5725-2 treats these as separate variance components, and ISO 230-2 Annex B
+    applies the same separation to machine tool axes.  The F ratio of the two is
+    the hard statistic behind "your rounds disagree with each other by more than
+    each round's own scatter".
+    """
+    count = len(usable)
+    within = repeatability
+
+    # Between-round mean square: one residual per round, averaged over the free
+    # modes, so a round that is off in every mode counts once rather than thrice.
+    per_round: Dict[int, List[float]] = {}
+    for index, (position, _) in enumerate(labels):
+        per_round.setdefault(position, []).append(residuals[index])
+
+    round_means = [
+        sum(values) / len(values) for values in per_round.values() if values
+    ]
+    dof_between = max(count - n_free, 0) or max(count - 1, 1)
+    ms_between = (
+        sum(value * value for value in round_means) / dof_between
+        if round_means and dof_between > 0
+        else 0.0
+    )
+
+    # The variance component is the excess of between over within.  A negative
+    # excess is not a negative variance, it means the rounds agree at least as
+    # well as their own repeatability -- reported as zero.
+    between_variance = max(ms_between - within * within, 0.0)
+    between = math.sqrt(between_variance)
+
+    ratio = (
+        math.sqrt(ms_between) / within if within > 0 else None
+    )
+    f_stat = (ms_between / (within * within)) if within > 0 else None
+    f_crit = _f_critical(dof_between, count)
+
+    if f_stat is None:
+        stable = True
+        reading = "no repeatability data to compare against"
+    elif f_stat > f_crit and (ratio or 0) > REPRODUCIBILITY_RATIO_LIMIT:
+        stable = False
+        reading = (
+            f"rounds disagree with each other {ratio:.1f} times more than each "
+            f"round repeats itself"
+        )
+    else:
+        stable = True
+        reading = "round-to-round agreement is in line with each round's own repeatability"
+
+    return {
+        "repeatability": within,
+        "reproducibility": between,
+        "total": math.sqrt(within * within + between_variance),
+        "ratio": ratio,
+        "ratio_limit": REPRODUCIBILITY_RATIO_LIMIT,
+        "f_statistic": f_stat,
+        "f_critical": f_crit,
+        "dof_between": dof_between,
+        "stable": stable,
+        "reading": reading,
+    }
+
+
+def _cross_validate(
+    usable: Sequence[Tuple[int, Trial, ModeDecomposition, Dict[str, float]]],
+    labels: Sequence[Tuple[int, str]],
+    targets: Sequence[float],
+    sigmas: Sequence[float],
+    locked_values: Dict[str, float],
+    master: Dict[str, float],
+) -> Dict[str, Any]:
+    """Leave-one-out cross-validation: predict each round from the others.
+
+    This is the validation an operator can check by hand, and it answers the
+    question they actually asked -- "if I probe again, will it agree?"  For each
+    round: drop it, fit from the rest, then predict the round that was held out and
+    compare against what was measured.
+
+    Honest refits are used rather than the hat-matrix shortcut e_i/(1 - h_ii).
+    The shortcut is exact only for ordinary least squares; this fit is robust and
+    reweighted, so the algebra does not hold, and with a handful of rounds N extra
+    3x3 solves cost nothing.
+
+    Reported as PRESS, predictive R-squared (Allen 1974), and the worst round, so
+    a fit that only looks good because it absorbed its own noise is visible.
+    """
+    count = len(usable)
+    positions = [position for position, _, _, _ in usable]
+
+    if count < 3:
+        return {
+            "available": False,
+            "reading": "cross-validation needs at least three test cases",
+        }
+
+    rows_by_position: Dict[int, List[int]] = {}
+    for index, (position, _) in enumerate(labels):
+        rows_by_position.setdefault(position, []).append(index)
+
+    per_round: List[Dict[str, Any]] = []
+    press = 0.0
+    squared_error_count = 0
+
+    for held in positions:
+        kept_rows = [
+            index
+            for index, (position, _) in enumerate(labels)
+            if position != held
+        ]
+        if not kept_rows:
+            continue
+
+        sub_labels = [labels[index] for index in kept_rows]
+        sub_rows = [[0.0, 0.0, 0.0] for _ in kept_rows]
+        for slot, index in enumerate(kept_rows):
+            sub_rows[slot][PARAMETERS.index(labels[index][1])] = 1.0
+        sub_targets = [targets[index] for index in kept_rows]
+        sub_sigmas = [sigmas[index] for index in kept_rows]
+
+        try:
+            sub_fit = _fit_modes(
+                sub_rows, sub_targets, sub_sigmas, sub_labels, locked_values
+            )
+        except ValidationError:
+            # Dropping this round leaves the rest unable to constrain the
+            # parameters.  That is information: report it rather than failing.
+            per_round.append(
+                {
+                    "position": held,
+                    "predictable": False,
+                    "error": None,
+                    "per_parameter": {},
+                }
+            )
+            continue
+
+        errors: Dict[str, float] = {}
+        for index in rows_by_position.get(held, []):
+            name = labels[index][1]
+            if name in locked_values:
+                continue
+            # The held-out round's own observation of this parameter, against what
+            # the OTHER rounds predict it should have been.
+            predicted = sub_fit.values[name]
+            observed = targets[index]
+            error = observed - predicted
+            errors[name] = error
+            press += error * error
+            squared_error_count += 1
+
+        per_round.append(
+            {
+                "position": held,
+                "predictable": True,
+                "error": max((abs(v) for v in errors.values()), default=0.0),
+                "per_parameter": errors,
+            }
+        )
+
+    mean_abs = (
+        sum(entry["error"] for entry in per_round if entry["predictable"])
+        / max(sum(1 for entry in per_round if entry["predictable"]), 1)
+    )
+    worst = max(
+        (entry for entry in per_round if entry["predictable"]),
+        key=lambda entry: entry["error"],
+        default=None,
+    )
+
+    # The prediction miss is judged against MEASUREMENT NOISE, not against a
+    # predictive R-squared.
+    #
+    # R-squared was the obvious choice and it is the wrong one here, which a clean
+    # synthetic set proved: it compares the fit against the null model "just
+    # average the rounds", and when the rounds all measure the same unchanging
+    # truth that null model is excellent. Predictive R-squared then sits near zero
+    # or below for GOOD data, and a perfectly consistent set gets failed. It is
+    # answering a question nobody asked -- "does knowing which round this is help
+    # predict it" -- when the question is "is the miss bigger than the noise".
+    #
+    # So the yardstick is the noise itself. A held-out round's own observation
+    # scatters by sigma, and the prediction from the other N-1 rounds carries
+    # roughly sigma/sqrt(N-1), so the expected miss is
+    #
+    #     sigma * sqrt(1 + 1/(N-1))
+    #
+    # and the ratio of the observed RMS miss to that is a number with an obvious
+    # meaning: 1 means the rounds predict each other as well as the instrument
+    # allows, 5 means they do not agree at all.
+    rms_error = math.sqrt(press / squared_error_count) if squared_error_count else 0.0
+    expected = (
+        pooled_sigma([modes.drift for _, _, modes, _ in usable])
+        * math.sqrt(1.0 + 1.0 / max(count - 1, 1))
+    )
+    ratio = (rms_error / expected) if expected > 0 else None
+
+    if ratio is None:
+        trustworthy = True
+        reading = "no measurement noise estimate to judge the prediction against"
+    elif ratio > LOO_RATIO_LIMIT:
+        trustworthy = False
+        reading = (
+            f"holding a round back and predicting it misses by {ratio:.1f} times "
+            f"what measurement noise allows"
+        )
+    else:
+        trustworthy = True
+        reading = (
+            "each round is predicted by the others to within measurement noise, so "
+            "the answer is reproducible"
+        )
+
+    return {
+        "available": True,
+        "press": press,
+        "rms_error": rms_error,
+        "expected_error": expected,
+        "ratio": ratio,
+        "limit": LOO_RATIO_LIMIT,
+        "mean_absolute_error": mean_abs,
+        "worst": worst,
+        "per_round": per_round,
+        "observations_scored": squared_error_count,
+        "trustworthy": trustworthy,
+        "reading": reading,
+        "method": "leave-one-out refit (Allen 1974, PRESS), scored against pooled noise",
+    }
+
+
+def _prediction_interval(
+    master: Dict[str, float],
+    standard_error: Dict[str, float],
+    residual_sigma: float,
+    dof: int,
+    count: int,
+    locked_values: Dict[str, float],
+) -> Dict[str, Any]:
+    """What the NEXT round will read, not how well the parameter is known.
+
+    A confidence interval shrinks as rounds accumulate; it answers "how precisely
+    do we know TZ".  A prediction interval does not shrink below the process noise,
+    because it answers the operator's question: "if I probe again tomorrow, what
+    will the indicator say?"
+
+        half width = t * sqrt(s^2 + SE^2)
+
+    where s is the residual scatter IN MILLIMETRES.  Passing the weighted variance
+    scale here instead was a real bug: that quantity is dimensionless (residuals
+    divided by their sigmas), so on real data it produced a +/-7 mm prediction
+    band for a process repeating to 27 microns -- an absurdity wide enough to be
+    useless but not obviously wrong at a glance.
+
+    The prediction interval is always the wider of the two, and it is the one to
+    judge a verification round against.
+    """
+    t_crit = _t_critical(dof)
+    residual_sigma = max(float(residual_sigma), 0.0)
+
+    intervals: Dict[str, List[float]] = {}
+    half_widths: Dict[str, float] = {}
+    for name in PARAMETERS:
+        if name in locked_values:
+            intervals[name] = [master[name], master[name]]
+            half_widths[name] = 0.0
+            continue
+        spread = math.sqrt(
+            residual_sigma * residual_sigma + standard_error[name] ** 2
+        )
+        half = t_crit * spread if math.isfinite(t_crit) else float("inf")
+        half_widths[name] = half
+        intervals[name] = (
+            [master[name] - half, master[name] + half]
+            if math.isfinite(half)
+            else [float("-inf"), float("inf")]
+        )
+
+    return {
+        "interval": intervals,
+        "half_width": half_widths,
+        "residual_sigma": residual_sigma,
+        "test_cases": count,
+        "reading": (
+            "the range the next round should land in if nothing about the setup "
+            "has changed"
+        ),
+    }
+
+
+def predict_readings(
+    candidate: Dict[str, float],
+    loaded: Dict[str, float],
+) -> Dict[str, float]:
+    """Forward model: what the four indicator readings SHOULD be.
+
+    The estimator runs backwards -- readings in, master data out.  This runs the
+    same physics forwards, which is what makes the adjust module trustworthy: the
+    operator nudges a value and sees the readings that value implies, computed from
+    the same basis rather than from a separate approximation that could drift out
+    of step with the fit.
+
+    Inverting the mode basis with zero drift (A1 and B2 are the same station, so a
+    prediction has no reason to disagree with itself):
+
+        common       c = TZ_loaded - TZ_candidate
+        symmetry     s = AY_loaded - AY_candidate
+        differential d = AZ_loaded - AZ_candidate
+
+        A1 = c + s        A2 = c - d - s
+        B1 = c + d - s    B2 = c + s
+
+    Verify by decomposing the result: (A1+A2+B1+B2)/4 = c, (B1-A2)/2 = d,
+    ((A1+B2)-(A2+B1))/4 = s, B2-A1 = 0.  Exactly the modes that went in.
+    """
+    common = loaded["TZ"] - candidate["TZ"]
+    symmetry = loaded["AY"] - candidate["AY"]
+    differential = loaded["AZ"] - candidate["AZ"]
+
+    return {
+        "A1": common + symmetry,
+        "A2": common - differential - symmetry,
+        "B1": common + differential - symmetry,
+        "B2": common + symmetry,
+    }
+
+
+def evaluate_candidate(
+    trials: Sequence[Trial],
+    candidate: Dict[str, float],
+    repeatability: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Score a hand-adjusted master data set against every round that was measured.
+
+    This is the arithmetic behind the adjust module.  The operator moves TZ, AY or
+    AZ and gets, immediately:
+
+      * the reading each round WOULD have produced with those values loaded;
+      * how far that is from what the round actually read;
+      * the worst and RMS miss across the set, in microns; and
+      * whether every round lands inside measurement noise.
+
+    It shares `predict_readings` and `pooled_sigma` with the estimator, so the
+    module cannot drift out of sync with the fit it is adjusting -- the two are the
+    same physics run in opposite directions.
+    """
+    anchored = [
+        (position, trial, loaded)
+        for position, trial in enumerate(trials, start=1)
+        if (loaded := _loaded_master(trial)) is not None
+    ]
+
+    if not anchored:
+        return {
+            "available": False,
+            "reading": "no test case carries all three loaded values",
+        }
+
+    if repeatability is None:
+        repeatability = pooled_sigma(
+            [trial.readings.B2 - trial.readings.A1 for _, trial, _ in anchored]
+        )
+    envelope = max(repeatability, SIGMA_FLOOR)
+
+    per_case: List[Dict[str, Any]] = []
+    squared = 0.0
+    count = 0
+
+    for position, trial, loaded in anchored:
+        predicted = predict_readings(candidate, loaded)
+        measured = {
+            "A1": trial.readings.A1,
+            "A2": trial.readings.A2,
+            "B1": trial.readings.B1,
+            "B2": trial.readings.B2,
+        }
+        errors = {
+            station: measured[station] - predicted[station]
+            for station in ("A1", "A2", "B1", "B2")
+        }
+        worst = max(abs(value) for value in errors.values())
+        for value in errors.values():
+            squared += value * value
+            count += 1
+
+        per_case.append(
+            {
+                "position": position,
+                "loaded_master": loaded,
+                "predicted": predicted,
+                "measured": measured,
+                "error": errors,
+                "worst_error": worst,
+                # Inside the noise this round actually carries.
+                #
+                # The bar is 2 sigma of the SET's pooled repeatability combined
+                # with THIS round's own drift, because the prediction assumes zero
+                # drift and a round that shifted 60 microns between its two zero
+                # readings cannot be reproduced more closely than that. Scoring
+                # against pooled repeatability alone failed the fitted values
+                # themselves on clean data, which would have told the operator
+                # their own best answer was unacceptable.
+                "within_noise": worst <= 2.0 * envelope + abs(measured["B2"] - measured["A1"]),
+            }
+        )
+
+    rms = math.sqrt(squared / count) if count else 0.0
+    worst_case = max(per_case, key=lambda entry: entry["worst_error"])
+    outside = [entry["position"] for entry in per_case if not entry["within_noise"]]
+
+    return {
+        "available": True,
+        "candidate": dict(candidate),
+        "per_case": per_case,
+        "rms_error": rms,
+        "worst_error": worst_case["worst_error"],
+        "worst_position": worst_case["position"],
+        "repeatability": envelope,
+        "envelope_2sigma": 2.0 * envelope,
+        "cases_outside_noise": outside,
+        "acceptable": not outside,
+        "reading": (
+            "every round is reproduced to within measurement noise by these values"
+            if not outside
+            else f"test case(s) {', '.join(str(p) for p in outside)} cannot be "
+            f"reproduced by these values"
+        ),
+        "method": "forward model on the orthogonal reading modes",
+    }
+
+
+def _verdict(
+    consistency: Dict[str, Any],
+    components: Dict[str, Any],
+    cross_validation: Dict[str, Any],
+    tool_diagnostics: Dict[str, Any],
+    outliers: Sequence[int],
+    inconsistent: bool,
+    dof: int,
+) -> Dict[str, Any]:
+    """One plain-language answer to "can I trust this?", with the reasons.
+
+    Deliberately conservative: any failing check pulls the grade down.  A tool that
+    says "good" while one of its own checks is red is worse than no tool, because
+    the operator stops reading the detail.
+    """
+    checks: List[Dict[str, Any]] = [
+        {
+            "name": "Scatter matches repeatability",
+            "pass": bool(consistency["consistent"]),
+            "detail": consistency["reading"],
+            "statistic": (
+                f"chi2/dof = {consistency['reduced_chi_square']:.2f}"
+                if consistency["reduced_chi_square"] is not None
+                else "not available"
+            ),
+        },
+        {
+            "name": "Rounds agree with each other",
+            "pass": bool(components["stable"]),
+            "detail": components["reading"],
+            "statistic": (
+                f"reproducibility / repeatability = {components['ratio']:.1f}"
+                if components["ratio"] is not None
+                else "not available"
+            ),
+        },
+        {
+            "name": "Answer survives dropping a round",
+            "pass": bool(cross_validation.get("trustworthy", True)),
+            "detail": cross_validation.get("reading", ""),
+            "statistic": (
+                f"predicts held-out round to {cross_validation['ratio']:.1f}x noise"
+                if cross_validation.get("ratio") is not None
+                else "not available"
+            ),
+        },
+        {
+            "name": "Tool geometry held still",
+            "pass": not tool_diagnostics.get("correlated", False)
+            and not tool_diagnostics.get("out_of_tolerance"),
+            "detail": (
+                "the reference tool reading tracks the common mode, so TZ is "
+                "carrying tool error"
+                if tool_diagnostics.get("correlated")
+                else "the tool reading is consistent across the set"
+            ),
+            "statistic": (
+                f"r = {tool_diagnostics['correlation_with_common_mode']:+.2f}"
+                if tool_diagnostics.get("correlation_with_common_mode") is not None
+                else "R did not vary"
+            ),
+        },
+        {
+            "name": "No round contradicts the rest",
+            "pass": not inconsistent and not outliers,
+            "detail": (
+                "most rounds disagree with each other"
+                if inconsistent
+                else f"test case(s) {', '.join(str(p) for p in outliers)} were down-weighted"
+                if outliers
+                else "every round agrees with the fit"
+            ),
+            "statistic": (
+                "set-level disagreement"
+                if inconsistent
+                else f"{len(outliers)} flagged"
+            ),
+        },
+        {
+            "name": "Enough spare data to judge the fit",
+            "pass": dof > 0,
+            "detail": (
+                "the fit has redundancy to estimate uncertainty from"
+                if dof > 0
+                else "no spare information, so the intervals are not meaningful"
+            ),
+            "statistic": f"{dof} degrees of freedom",
+        },
+    ]
+
+    failed = [check for check in checks if not check["pass"]]
+
+    if not failed:
+        grade = "trustworthy"
+        headline = "This answer is supported by the data"
+        detail = (
+            "Every consistency check passed. Key the values into the control and "
+            "confirm with one verification round against the prediction interval."
+        )
+    elif len(failed) == 1:
+        grade = "provisional"
+        headline = f"Usable, with one reservation: {failed[0]['name'].lower()}"
+        detail = (
+            f"{failed[0]['detail'].capitalize()}. The fitted values are still the "
+            f"best estimate from what was entered, but use the wider (externally "
+            f"consistent) error bars when deciding."
+        )
+    else:
+        grade = "not trustworthy"
+        headline = f"Do not key these values in yet: {len(failed)} checks failed"
+        detail = (
+            "The readings do not support a confident answer. "
+            + " ".join(f"{check['name']}: {check['detail']}." for check in failed[:3])
+        )
+
+    return {
+        "grade": grade,
+        "headline": headline,
+        "detail": detail,
+        "checks": checks,
+        "checks_passed": len(checks) - len(failed),
+        "checks_total": len(checks),
+    }
+
+
+# --------------------------------------------------------------------------- #
 # Chart data
 # --------------------------------------------------------------------------- #
 def _chart_diagnostics(
@@ -1344,6 +2246,9 @@ def _chart_diagnostics(
     master: Dict[str, float],
     standard_error: Dict[str, float],
     interval95: Dict[str, List[float]],
+    targets: Sequence[float] = (),
+    repeatability: float = 0.0,
+    cross_validation: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Everything the charts draw, computed once here.
 
@@ -1422,6 +2327,55 @@ def _chart_diagnostics(
         for name in PARAMETERS
     ]
 
+    # Agreement chart: what each round says the parameter is, against the fitted
+    # answer, with the repeatability envelope. This is the chart that answers
+    # "approximately we achieved this" -- every round's own opinion, side by side
+    # with the consensus, so agreement is something the operator SEES rather than
+    # something the tool asserts.
+    agreement: Dict[str, Any] = {"envelope": repeatability, "series": {}}
+    for name in PARAMETERS:
+        entries = []
+        for index, (position, mode_name) in enumerate(labels):
+            if mode_name != name or index >= len(targets):
+                continue
+            entries.append(
+                {
+                    "position": position,
+                    "observed": targets[index],
+                    "fitted": master[name],
+                    "deviation": targets[index] - master[name],
+                    "sigma": sigmas[index],
+                    "locked": name in locked_values,
+                }
+            )
+        agreement["series"][name] = entries
+
+    # Predicted-vs-measured, straight from cross-validation: each round predicted
+    # by the OTHER rounds. Points on the diagonal mean the set is reproducible.
+    predicted_vs_measured: List[Dict[str, Any]] = []
+    if cross_validation and cross_validation.get("available"):
+        target_by_key = {
+            (position, name): targets[index]
+            for index, (position, name) in enumerate(labels)
+            if index < len(targets)
+        }
+        for entry in cross_validation.get("per_round", []):
+            if not entry.get("predictable"):
+                continue
+            for name, error in (entry.get("per_parameter") or {}).items():
+                observed = target_by_key.get((entry["position"], name))
+                if observed is None:
+                    continue
+                predicted_vs_measured.append(
+                    {
+                        "position": entry["position"],
+                        "parameter": name,
+                        "measured": observed,
+                        "predicted": observed - error,
+                        "error": error,
+                    }
+                )
+
     return {
         "positions": positions,
         "residual_series": series,
@@ -1429,6 +2383,8 @@ def _chart_diagnostics(
         "qq": qq,
         "mode_bars": mode_bars,
         "parameter_bars": parameter_bars,
+        "agreement": agreement,
+        "predicted_vs_measured": predicted_vs_measured,
         "tool_inputs": [
             {"position": position, "value": trial.readings.tool_output}
             for position, trial, _, _ in usable

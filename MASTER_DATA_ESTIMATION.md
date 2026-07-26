@@ -76,10 +76,33 @@ x = (H' W H)^-1 H' W y,    x = (TZ, AY, AZ)
 
 Four properties matter more than the algebra:
 
-**Inverse-variance weights.** Each round's `sigma` comes from its own drift mode
-(`|B2 - A1| / sqrt(2)`, floored at 1 &micro;m &mdash; the indicator resolution). A
-sloppy round is not discarded, it is trusted less. This is what a machinist does
-by instinct and what Gauss&ndash;Markov says is optimal.
+**Inverse-variance weights, floored by the pooled scatter.** Each round's `sigma`
+starts from its own drift mode (`|B2 - A1| / sqrt(2)`). A sloppy round is not
+discarded, it is trusted less &mdash; what a machinist does by instinct and what
+Gauss&ndash;Markov says is optimal. But one round's drift is a variance estimate on
+a *single* degree of freedom, and it can legitimately come out at zero: probe the
+same station twice, read the same number twice, and the round claims infinite
+precision. Weights go as `1/sigma^2`, so a zero-drift round floored only at the
+1 &micro;m instrument resolution outweighs a 30 &micro;m round by roughly 1000:1
+and effectively decides the answer alone.
+
+The floor is therefore the *set's* scatter, not the instrument's:
+
+```
+sigma_pooled = sqrt( sum(drift_i^2) / 2N )        pooled over every round
+sigma_i      = max( |drift_i| / sqrt(2),  0.5 * sigma_pooled,  1 micron )
+```
+
+Pooling within-round variances is the standard GUM (JCGM 100:2008 &sect;4.2) and
+ISO 5725-2 &sect;6.4 treatment: N rounds give N degrees of freedom instead of one,
+so a lucky repeat can no longer dominate. On the five rounds that prompted this,
+the weight spread collapsed from ~1800:1 to 1.5:1 and the reported standard error
+went from 3.3 &micro;m to 28.5 &micro;m &mdash; the second number being the honest
+one, since the rounds disagree with each other by tens of microns.
+
+**Honest uncertainty.** The parameter covariance yields a standard error and a
+Student-*t* 95% interval per parameter. `AZ = 407.664` is not an answer;
+`AZ = 407.664 &plusmn; 0.008` tells the operator whether to take more rounds.
 
 **Huber robust reweighting (IRLS).** One mis-keyed cell in a table of three
 should not quietly move the answer. Residuals beyond `1.345 sigma` are
@@ -87,10 +110,6 @@ down-weighted linearly instead of quadratically, so a bad row loses influence
 rather than dominating. The scale is estimated by median absolute deviation, not
 standard deviation &mdash; otherwise the outlier inflates the very scale it is
 judged against.
-
-**Honest uncertainty.** The parameter covariance yields a standard error and a
-Student-*t* 95% interval per parameter. `AZ = 407.664` is not an answer;
-`AZ = 407.664 &plusmn; 0.008` tells the operator whether to take more rounds.
 
 **Observability check.** The normal-matrix conditioning says whether the supplied
 rounds actually constrain all three parameters. Rounds that never moved AY cannot
@@ -216,6 +235,100 @@ it. No charting library is loaded; there is a browser check asserting that.
 | Mode bars | Which physical mode carries the error, round by round. |
 | Normal probability | Are the 95% intervals trustworthy at all? Blom positions, `(i − 3/8)/(n + 1/4)`. |
 
+## Can this answer be trusted
+
+A number with an error bar is still just a number if nothing checked whether the
+error bar is believable. Six checks run on every fit, each answering one question
+in the operator's own terms, and the panel leads with the verdict rather than the
+value: **trustworthy**, **provisional**, or **not trustworthy**.
+
+| Check | Question | Statistic | Fails when |
+| --- | --- | --- | --- |
+| Enough rounds | Is there spare information to judge a round by? | degrees of freedom | fewer than 5 rounds |
+| Observable | Do these rounds constrain all three axes? | normal-matrix conditioning | a parameter is undetermined |
+| Scatter matches repeatability | Do the rounds disagree by more than the indicator's own noise? | reduced &chi;&sup2; and the Birge ratio | &chi;&sup2;/&nu; outside 0.4&ndash;1.8 |
+| Set is consistent | Is any round arguing with the rest? | robust flags, `inconsistent` | a round is named or the set is incoherent |
+| Reproducibility | Does the answer move between rounds more than within one? | one-way F test | reproducibility &gt; 2&times; repeatability |
+| Predicts a held-out round | Drop a round: does the fit still predict it? | leave-one-out miss / noise | miss &gt; 3&times; what noise explains |
+
+**Reduced &chi;&sup2; and the Birge ratio.** `chi2/nu` compares how much the rounds
+scatter against how much the readings *said* they would scatter. Near 1 the two
+agree. Above 1 the model is under-explaining, and
+`R_B = sqrt(chi2/nu)` (Birge 1932, still CODATA practice) is the factor the error
+bars are too small by. When `R_B > 1` the estimator reports a second, *externally
+consistent* interval widened by exactly that factor, and the answer cards show a
+"widened for disagreement" line. Reporting only the internal error bar on rounds
+that visibly disagree is the single most common way a calibration number lies.
+
+**Repeatability against reproducibility.** A one-way random-effects decomposition
+(ISO 5725-2 &sect;7, mirrored in ISO 230-2 Annex B) splits the total variance into
+scatter *within* a round (`B2` against `A1`, same station twice) and scatter
+*between* rounds. Within-round scatter is the indicator. Between-round scatter is
+the setup: fixturing, thermal drift, an indicator that moved. If between exceeds
+within by more than 2&times;, the process, not the arithmetic, is the limit, and
+taking more rounds will not tighten the answer.
+
+**Leave-one-out.** Each round is dropped in turn, the fit is redone on the rest,
+and the dropped round's readings are predicted from that fit. The RMS miss (PRESS,
+Allen 1974) is scored against what measurement noise alone would explain,
+`sigma_pooled * sqrt(1 + 1/(N-1))`. The refits are honest &mdash; `_fit_modes` is
+re-run N times &mdash; because the hat-matrix shortcut is invalid once the weights
+are robust and data-dependent.
+
+An earlier version scored this as a predictive R&sup2; and failed clean data at
+&minus;0.85. The reason is instructive: R&sup2; compares the fit against the null
+model "just average the rounds", and when every round measures the same unchanging
+truth, averaging *is* excellent. The null model was the right answer, so beating it
+was impossible. The question worth asking is not "beat the mean" but "miss by more
+than noise explains".
+
+**The prediction interval.** The 95% *confidence* interval covers where the
+parameter is. The *prediction* interval covers what the next round will read, and
+it is wider: `sqrt(SE^2 + sigma_residual^2)`. Operators compare against the second
+one, because that is the number the machine will produce tomorrow.
+
+A bug worth recording: the first version passed `variance_scale` &mdash; a
+dimensionless quantity, residuals already divided by their sigmas &mdash; where a
+millimetre sigma belonged, and printed a &plusmn;7 mm band on a 27 &micro;m
+process. A regression test now asserts every half-width is under 1 mm, because a
+plausible-looking wrong number is worse than an obvious one.
+
+## The adjust module
+
+Reading the fit is one thing; trusting it is another. The adjust panel inverts the
+question. Instead of "here is the answer", it lets the machinist type or nudge any
+candidate for TZ / AY / AZ and shows what the machine *would have read* under that
+candidate, against what it actually read.
+
+The forward model is the decomposition run backwards:
+
+```
+common       = TZ_loaded - TZ_candidate
+symmetry     = AY_loaded - AY_candidate
+differential = AZ_loaded - AZ_candidate
+
+A1 = common + symmetry
+A2 = common - differential - symmetry
+B1 = common + differential - symmetry
+B2 = common + symmetry
+```
+
+`POST /api/v2/adjust` scores a candidate against every round: per-station
+measured-minus-predicted, RMS and worst miss, and whether each round's miss stays
+inside what noise allows (`2*sigma_pooled + |B2 - A1|` for that round &mdash; the
+round's own repeat, since a sloppy round is allowed to miss by more).
+
+This is the verification the operator asked for, and it is falsifiable in both
+directions. Step TZ by 50 &micro;m and the miss grows, visibly. A test asserts the
+sharper claim: no hand-tuned candidate beats the fitted answer on RMS miss. If the
+solver were fabricating numbers, hand-tuning would beat it, and the panel would
+say so.
+
+Because the forward model and the estimator are inverses, they are a closed loop
+&mdash; feed synthetic readings generated by `predict_readings` into the estimator
+and the original candidate comes back. `tests/unit/test_validation.py` checks that
+round trip, which is what makes the panel evidence rather than decoration.
+
 ## Method references
 
 The method, not the constants: ISO 230-7:2015 (rotary axis geometric accuracy),
@@ -223,8 +336,11 @@ ISO 230-1:2012 (reference artefact uncertainty), ASME B5.54-2005 (R2020) on data
 reduction, the Weikert R-test (CIRP 2004) for fitting axis-of-rotation parameters
 from redundant probing rounds, Huber (1964) for the robust loss, Bjorck (1996) and
 Golub & Van Loan (2013) for the constrained solve, Draper & Smith (1998) for the
-constraint F test, Blom (1958) for the normal plotting positions, and the GUM
-(JCGM 100:2008) for the toolkit's combined uncertainty.
+constraint F test, Blom (1958) for the normal plotting positions, the GUM
+(JCGM 100:2008 &sect;4.2) for pooled variance and combined uncertainty, ISO 5725-2
+(&sect;6.4 pooling, &sect;7 repeatability against reproducibility), Birge (1932) for
+the consistency ratio and its use of externally consistent uncertainty, and Allen
+(1974) for PRESS / leave-one-out prediction error.
 
 Per ASME B5.54, conformance limits "shall be the subject of contractual
 agreement", which is why every threshold in `metrics.Thresholds` is configurable
@@ -235,13 +351,16 @@ rather than a hard-coded micron figure.
 | Concern | File |
 | --- | --- |
 | Mode decomposition, the fit, uncertainty, locks, chart data | `src/calibration/estimator.py` |
+| Trust checks, consistency, variance components, leave-one-out, forward model | `src/calibration/estimator.py` |
 | Validation and data shapes | `src/calibration/models.py` |
 | Quality gates (single source of truth) | `src/calibration/metrics.py` |
 | Single-round correction control law | `src/calibration/solver.py` |
 | Workflow layer, lock parsing, toolkit conventions | `src/calibration/service.py` |
-| HTTP (`POST /api/v2/estimate`) | `src/calibration/api.py` |
+| HTTP (`POST /api/v2/estimate`, `POST /api/v2/adjust`) | `src/calibration/api.py` |
 | Batch table UI | `web/index.html`, `web/js/app.js` |
 | Charts (inline SVG, no library) | `web/js/charts.js` |
+| Verdict, statistics, agreement charts | `web/js/validation.js` |
+| Adjust panel (nudge a candidate, see the miss) | `web/js/adjust.js` |
 | Measurement toolkit | `web/js/toolkit.js` |
 
 Request shape for a locked fit:
@@ -258,9 +377,24 @@ Request shape for a locked fit:
 read as a lock at zero — that would pin an axis hundreds of millimetres from the
 truth and present it as exact.
 
+Request shape for scoring a candidate by hand:
+
+```json
+{
+  "test_cases": [ ... ],
+  "candidate": { "TZ": 607.6107, "AY": 280.4747, "AZ": 407.5284 }
+}
+```
+
+All three axes are required here. A candidate is a complete alternative answer, so
+a missing axis has no sensible default: falling back to the loaded value or to zero
+would silently score a different candidate than the one asked about.
+
 Tests: `tests/unit/test_estimator.py` (structural properties, exact recovery,
 robustness, historical workbook data), `tests/unit/test_locks.py` (locking,
 degrees of freedom, lock diagnostics, tool geometry, chart payload, lock parsing),
+`tests/unit/test_validation.py` (pooled weighting, consistency, variance
+components, leave-one-out, prediction interval, verdict, forward model, adjust),
 `tests/integration/test_estimate_api.py` (HTTP contract),
 `tests/integration/test_calibrator_ui.mjs` (real modules in a DOM stub against the
 live API), `tests/integration/visual_check.mjs` (headless browser, screenshots to

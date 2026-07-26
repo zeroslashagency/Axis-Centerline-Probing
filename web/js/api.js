@@ -154,6 +154,20 @@ export class CalibrationApi {
         return this.request('POST', '/api/v2/estimate', body);
     }
 
+    /**
+     * Score hand-adjusted master data against the rounds that were measured.
+     *
+     * Runs the estimator's physics forwards on the server rather than duplicating
+     * it here: the browser would otherwise hold a second copy of the mode basis,
+     * and the two would eventually disagree.
+     */
+    adjust(testCases, candidate) {
+        return this.request('POST', '/api/v2/adjust', {
+            test_cases: testCases,
+            candidate,
+        });
+    }
+
     previewTrial(runId, trial) {
         return this.request('POST', `/api/v2/runs/${encodeURIComponent(runId)}/preview`, trial);
     }

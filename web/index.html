@@ -25,6 +25,8 @@
       <div class="flex items-center gap-4 md:gap-5 text-xs md:text-sm text-white/60">
         <a href="#entry" class="hover:text-white transition-all duration-500 whitespace-nowrap">Test cases</a>
         <a href="#estimate-section" class="hover:text-white transition-all duration-500">Result</a>
+        <a href="#validation-section" class="hover:text-white transition-all duration-500">Validate</a>
+        <a href="#adjust-section" class="hover:text-white transition-all duration-500 hidden sm:inline">Adjust</a>
         <a href="#analysis-section" class="hover:text-white transition-all duration-500">Charts</a>
         <a href="#toolkit-section" class="hover:text-white transition-all duration-500 hidden sm:inline">Toolkit</a>
         <a href="#procedure" class="hover:text-white transition-all duration-500 hidden sm:inline">Reference</a>
@@ -271,6 +273,51 @@
     <div class="bezel-inner p-6 md:p-8">
       <div id="estimate-panel"></div>
     </div>
+  </div>
+</section>
+
+<!-- ── validation: how do I know this answer is right ────────────────────
+     Expanded by default after a fit. This is the section that decides whether
+     the operator should key the numbers into the control at all, so it does not
+     hide behind a click.
+-->
+<section id="validation-section" class="hidden max-w-[92rem] mx-auto px-4 py-2 scroll-mt-28">
+  <div class="bezel animate-fade-in-up">
+    <div class="bezel-inner p-6 md:p-8 space-y-8">
+      <div id="verdict-panel"></div>
+      <div id="statistics-panel"></div>
+      <div>
+        <p class="field-label mb-4">Seeing the agreement, not just being told about it</p>
+        <div class="chart-grid" id="validation-charts"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ── adjust module: nudge the three outputs, everything re-syncs ──────── -->
+<section id="adjust-section" class="hidden max-w-[92rem] mx-auto px-4 py-2 scroll-mt-28">
+  <div class="bezel animate-fade-in-up">
+    <details id="adjust-details" class="group" open>
+      <summary class="bezel-inner px-6 py-4 flex items-center gap-3 cursor-pointer list-none
+                      hover:bg-white/[0.03] transition-colors rounded-[2rem]">
+        <span class="badge bg-sky-500/10 text-sky-400 border border-sky-500/20 shrink-0">Adjust</span>
+        <span class="text-sm text-white/70 truncate">Set the three values by hand and re-check</span>
+        <span id="adjust-status" class="hidden sm:inline text-xs text-white/30 truncate">
+          at the fitted values
+        </span>
+        <span class="ml-auto text-xs text-white/40 shrink-0 flex items-center gap-1.5">
+          <span class="group-open:hidden">Show</span>
+          <span class="hidden group-open:inline">Hide</span>
+          <svg class="w-3.5 h-3.5 transition-transform group-open:rotate-180" viewBox="0 0 24 24"
+               fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M6 9l6 6 6-6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </span>
+      </summary>
+      <div class="px-6 md:px-8 pb-8 pt-2">
+        <div id="adjust-panel"></div>
+      </div>
+    </details>
   </div>
 </section>
 

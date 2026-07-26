@@ -377,9 +377,12 @@ export function estimatePanel(payload) {
         AZ: 'Rotary centerline Z',
     };
 
+    const inflated = estimate.validation?.consistency?.inflated === true;
+
     const cards = order.map((name) => {
         const value = estimate.master?.[name];
         const err = estimate.standard_error?.[name];
+        const externalErr = estimate.standard_error_external?.[name];
         const interval = estimate.interval95?.[name] || [];
         const delta = estimate.delta?.[name];
         const observable = estimate.observable?.[name] !== false;
@@ -398,6 +401,20 @@ export function estimatePanel(payload) {
             Standard error <span class="mono text-white/70">&plusmn;${fmt(err)}</span>
             ${Number.isFinite(Number(err)) ? `<span class="text-white/30">(${microns(err)})</span>` : ''}
         </p>
+        ${
+            // When the rounds disagree with each other, the internal error bar
+            // understates the real uncertainty. Showing only the tight number is
+            // what made this tool claim 3 micron confidence on rounds that
+            // differed by 250 microns, so the widened figure is shown right here
+            // rather than being left to the validation section further down.
+            inflated
+                ? `<p class="text-white/50">
+            Widened for disagreement
+            <span class="mono text-yellow-300">&plusmn;${fmt(externalErr)}</span>
+            ${Number.isFinite(Number(externalErr)) ? `<span class="text-white/30">(${microns(externalErr)})</span>` : ''}
+        </p>`
+                : ''
+        }
         <p class="text-white/50">
             95% interval
             <span class="mono text-white/70">${finite ? `${fmt(interval[0])} &hellip; ${fmt(interval[1])}` : 'needs a 4th test case'}</span>

@@ -17,6 +17,8 @@ import {
 } from './render.js';
 import { chartGrid, lockPanel, toolGeometryPanel } from './charts.js';
 import { DEFAULT_CONVENTIONS, refreshToolkit, toolkitPanel } from './toolkit.js';
+import { statisticsPanel, validationCharts, verdictPanel } from './validation.js';
+import { adjustPanel, adjustResult } from './adjust.js';
 
 const STORAGE_KEY = 'calibrator.runId';
 
@@ -42,9 +44,28 @@ export class CalibratorApp {
         this.run = null;
         this.rows = [];
         this.estimateResult = null;
+        this.adjustResult = null;
         //: Conventions the toolkit uses. Replaced by the server's copy on the
         //: first successful fit so the toolkit and the fit cannot disagree.
         this.conventions = DEFAULT_CONVENTIONS;
+        //: Pending debounce timers, keyed by name.
+        this.timers = {};
+    }
+
+    /**
+     * Run `action` after `delay` ms, cancelling any earlier call under `key`.
+     *
+     * Falls back to running immediately when there is no window (the DOM stub in
+     * the test harness), so tests do not have to wait on wall-clock time.
+     */
+    debounce(key, action, delay) {
+        const view = this.doc.defaultView;
+        if (!view || !view.setTimeout) {
+            action();
+            return;
+        }
+        if (this.timers[key] && view.clearTimeout) view.clearTimeout(this.timers[key]);
+        this.timers[key] = view.setTimeout(action, delay);
     }
 
     // -- element helpers ---------------------------------------------------- #
@@ -126,6 +147,41 @@ export class CalibratorApp {
             const node = this.el(id);
             if (node) node.addEventListener('input', () => this.renderLockStatus());
         });
+
+        // The adjust module is delegated because its inputs are rendered after a
+        // fit lands: binding them directly would attach listeners to elements that
+        // do not exist yet, which is how the panel ends up inert.
+        const adjust = this.el('adjust-panel');
+        if (adjust) {
+            adjust.addEventListener('click', (event) => {
+                const target = event.target?.closest
+                    ? event.target.closest('[data-adjust-step]')
+                    : null;
+                if (target) {
+                    this.stepAdjust(
+                        target.getAttribute('data-adjust-step'),
+                        Number(target.getAttribute('data-step'))
+                    );
+                    this.renderAdjustStatus();
+                    this.scoreCandidate();
+                    return;
+                }
+                const id = event.target?.id;
+                if (id === 'btn-adjust-reset') this.resetAdjust();
+                else if (id === 'btn-adjust-round') this.roundAdjust();
+                else return;
+                this.renderAdjustStatus();
+                this.scoreCandidate();
+            });
+
+            // Typing is debounced: a request per keystroke would leave the panel
+            // showing the result of a half-typed number.
+            adjust.addEventListener('input', (event) => {
+                if (!event.target?.hasAttribute?.('data-adjust-value')) return;
+                this.renderAdjustStatus();
+                this.debounce('adjust', () => this.scoreCandidate(), 320);
+            });
+        }
 
         // The toolkit is pure arithmetic, so it recalculates on every keystroke
         // rather than behind a button.
@@ -495,6 +551,18 @@ export class CalibratorApp {
             this.setHtml('tool-panel', toolGeometryPanel(estimate));
             this.show('lock-section', true);
 
+            this.setHtml('verdict-panel', verdictPanel(estimate));
+            this.setHtml('statistics-panel', statisticsPanel(estimate));
+            this.setHtml('validation-charts', validationCharts(estimate));
+            this.show('validation-section', true);
+
+            // The adjust module starts at the fitted values, so it opens showing
+            // agreement rather than a blank form.
+            this.setHtml('adjust-panel', adjustPanel(estimate));
+            this.show('adjust-section', true);
+            this.renderAdjustStatus();
+            await this.scoreCandidate();
+
             this.setHtml('charts-panel', chartGrid(estimate));
             this.show('analysis-section', true);
 
@@ -507,12 +575,23 @@ export class CalibratorApp {
             const disagreeing = Object.keys(estimate.lock_diagnostics || {}).filter(
                 (axis) => estimate.lock_diagnostics[axis].agrees === false
             );
+            const verdict = estimate.validation?.verdict;
 
-            if (disagreeing.length) {
+            // The verdict outranks everything else in the toast: a fit that failed
+            // its own checks must not be announced as a success.
+            if (verdict && verdict.grade === 'not trustworthy') {
+                this.toast(
+                    `${verdict.checks_total - verdict.checks_passed} validation ` +
+                        `check(s) failed — see Validation before keying these in.`,
+                    'error'
+                );
+            } else if (disagreeing.length) {
                 this.toast(
                     `${disagreeing.join(', ')} locked, but the readings disagree.`,
                     'error'
                 );
+            } else if (verdict && verdict.grade === 'provisional') {
+                this.toast(`Fitted from ${used} test cases, with one reservation.`, 'info');
             } else {
                 this.toast(
                     flagged
@@ -526,6 +605,120 @@ export class CalibratorApp {
             this.showBatchErrors(error.message);
             this.toast(error.message, 'error');
         }
+    }
+
+    // -- adjust module ------------------------------------------------------ #
+
+    /** The three candidate values currently typed, or null if any is unusable. */
+    collectCandidate() {
+        const candidate = {};
+        for (const axis of AXES) {
+            const input = this.el(`adj-${axis.toLowerCase()}`);
+            if (!input) return null;
+            const text = String(input.value ?? '').trim();
+            const value = Number(text);
+            if (text === '' || !Number.isFinite(value)) return null;
+            candidate[axis] = value;
+        }
+        return candidate;
+    }
+
+    /**
+     * Score the typed candidate against every measured round.
+     *
+     * Debounced by the caller rather than here: a step button should feel
+     * immediate, while typing should not fire a request per keystroke.
+     */
+    async scoreCandidate() {
+        const candidate = this.collectCandidate();
+        if (!candidate || !this.estimateResult) return;
+
+        const rows = this.collectAllRows();
+        if (!rows.length) return;
+
+        const payload = rows.map(({ machine, master, readings }) => ({
+            machine, master, readings,
+        }));
+
+        try {
+            const result = await this.api.adjust(payload, candidate);
+            this.adjustResult = result;
+            this.setHtml(
+                'adjust-result',
+                adjustResult(result, this.estimateResult.estimate)
+            );
+        } catch (error) {
+            this.setHtml(
+                'adjust-result',
+                `<p class="text-sm text-red-300">${escapeHtml(error.message)}</p>`
+            );
+        }
+    }
+
+    /** Header line and per-axis deltas: how far the candidate has been moved. */
+    renderAdjustStatus() {
+        const candidate = this.collectCandidate();
+        const fitted = this.estimateResult?.estimate?.master;
+        if (!fitted || !candidate) return;
+
+        let moved = 0;
+        AXES.forEach((axis) => {
+            // Compared at four decimals, which is the precision the boxes hold.
+            // Comparing the raw floats counted a value as moved when it differed
+            // only in binary dust, so "back to fitted values" never cleared.
+            const delta =
+                Number(candidate[axis].toFixed(4)) - Number(Number(fitted[axis]).toFixed(4));
+            if (Math.abs(delta) > 5e-5) moved += 1;
+
+            const node = this.doc.querySelector
+                ? this.doc.querySelector(`[data-adjust-delta="${axis}"]`)
+                : null;
+            if (node) {
+                const microns = delta * 1000;
+                node.textContent = `${microns >= 0 ? '+' : ''}${microns.toFixed(1)} \u00b5m`;
+                node.className = `mono ${Math.abs(delta) > 5e-5 ? 'text-sky-300' : 'text-white/40'}`;
+            }
+        });
+
+        const status = this.el('adjust-status');
+        if (status) {
+            status.textContent = moved
+                ? `${moved} value${moved === 1 ? '' : 's'} moved from the fit`
+                : 'at the fitted values';
+        }
+    }
+
+    /** Move one axis by a whole number of microns. */
+    stepAdjust(axis, microns) {
+        const input = this.el(`adj-${axis.toLowerCase()}`);
+        if (!input || input.disabled) return;
+        const current = Number(input.value);
+        const base = Number.isFinite(current)
+            ? current
+            : Number(this.estimateResult?.estimate?.master?.[axis] ?? 0);
+        // Rounded to 4 decimals so repeated stepping cannot accumulate binary
+        // floating point dust into the value the operator will key in.
+        input.value = (Math.round((base + microns / 1000) * 1e4) / 1e4).toFixed(4);
+    }
+
+    resetAdjust() {
+        const fitted = this.estimateResult?.estimate?.master;
+        if (!fitted) return;
+        AXES.forEach((axis) => {
+            const input = this.el(`adj-${axis.toLowerCase()}`);
+            if (input) input.value = Number(fitted[axis]).toFixed(4);
+        });
+    }
+
+    /** Round every candidate to a whole micron: what the control will accept. */
+    roundAdjust() {
+        AXES.forEach((axis) => {
+            const input = this.el(`adj-${axis.toLowerCase()}`);
+            if (!input) return;
+            const value = Number(input.value);
+            if (!Number.isFinite(value)) return;
+            input.value = (Math.round(value * 1000) / 1000).toFixed(4);
+        });
     }
 
     /** Render the toolkit once; typing updates it in place from then on. */

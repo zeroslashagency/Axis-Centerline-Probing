@@ -83,6 +83,19 @@ class CalibrationAPITest(unittest.TestCase):
         self.assertEqual(set(payload["trial"]["machine"]), {"x", "y", "z"})
         self.assertEqual(set(payload["trial"]["master"]), {"TZ", "AY", "AZ"})
 
+    def test_schema_documents_every_posted_route(self):
+        """A route the schema does not mention is a route the UI cannot discover.
+
+        The front-end reads this contract instead of hardcoding keys, so adding an
+        endpoint without documenting it here is how the two drift apart.
+        """
+        payload = self.client.get("/api/v2/schema").get_json()
+        self.assertIn("estimate_request", payload)
+        self.assertIn("adjust_request", payload)
+        self.assertEqual(
+            set(payload["adjust_request"]), {"test_cases", "candidate"}
+        )
+
     # -- runs --------------------------------------------------------------- #
 
     def test_create_and_fetch_a_run(self):

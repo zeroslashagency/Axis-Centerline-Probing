@@ -129,6 +129,36 @@ class StubNode {
             row.parent = this;
             this.children.push(row);
         }
+
+        // Containers injected AFTER load -- the adjust module writes its scored
+        // result into a div that only exists once the panel has been rendered.
+        const containerPattern = /<div[^>]*\bid="([\w-]+)"[^>]*>/g;
+        while ((match = containerPattern.exec(this._innerHTML)) !== null) {
+            const node = this.doc.ensure(match[1], 'div');
+            if (!this.children.includes(node)) {
+                node.parent = this;
+                this.children.push(node);
+            }
+        }
+
+        // Panels injected AFTER load -- the adjust module's three value boxes --
+        // must become real, id-addressable nodes, or the controller that reads
+        // them by id sees an empty form and the test passes for the wrong reason.
+        const injectedPattern = /<input[^>]*\bid="([\w-]+)"[^>]*>/g;
+        while ((match = injectedPattern.exec(this._innerHTML)) !== null) {
+            const tag = match[0];
+            const node = this.doc.ensure(match[1], 'input');
+            // Must not match data-adjust-value="TZ": \b treats the hyphen as a
+            // boundary, so the first version read the axis name as the value and
+            // collectCandidate saw "TZ" where a number belonged.
+            const value = /(?:^|\s)value="([^"]*)"/.exec(tag);
+            if (value) node.value = value[1];
+            if (/\bdisabled\b/.test(tag)) node.disabled = true;
+            if (!this.children.includes(node)) {
+                node.parent = this;
+                this.children.push(node);
+            }
+        }
     }
 
     setAttribute(name, value) { this.attributes[name] = String(value); }
@@ -528,6 +558,176 @@ async function main() {
     section('Estimation needs no run and records nothing');
     check('no run id was ever created', app.runId === null || app.runId === undefined,
         String(app.runId));
+
+    section('Validation answers "how do I know this is right"');
+    const validation = estimate.validation;
+    check('validation section revealed',
+        !app.el('validation-section').classList.contains('hidden'));
+    check('a verdict is returned', !!validation?.verdict);
+    check('the verdict is one of the three grades',
+        ['trustworthy', 'provisional', 'not trustworthy'].includes(validation.verdict.grade),
+        validation.verdict.grade);
+    check('six named checks are reported',
+        (validation.verdict.checks || []).length === 6,
+        String((validation.verdict.checks || []).length));
+    check('every check carries the statistic behind it',
+        validation.verdict.checks.every((c) => c.name && c.statistic && typeof c.pass === 'boolean'));
+    check('a failing check cannot leave the grade trustworthy',
+        validation.verdict.checks.every((c) => c.pass) ||
+        validation.verdict.grade !== 'trustworthy',
+        validation.verdict.grade);
+    check('reduced chi-square is reported',
+        Number.isFinite(Number(validation.consistency.reduced_chi_square)));
+    check('the Birge ratio is the root of reduced chi-square',
+        Math.abs(validation.consistency.birge_ratio -
+            Math.sqrt(validation.consistency.reduced_chi_square)) < 1e-9);
+    check('repeatability and reproducibility are separated',
+        Number.isFinite(Number(validation.variance_components.repeatability)) &&
+        Number.isFinite(Number(validation.variance_components.reproducibility)));
+    check('cross-validation scored every round',
+        validation.cross_validation.per_round.length === MIN_TEST_CASES,
+        String(validation.cross_validation.per_round.length));
+    check('the prediction interval is wider than the confidence interval',
+        ['TZ', 'AY', 'AZ'].every((name) => {
+            const ci = estimate.interval95[name];
+            const pi = validation.prediction.interval[name];
+            return (pi[1] - pi[0]) >= (ci[1] - ci[0]) - 1e-12;
+        }));
+    check('the prediction band is physically plausible',
+        ['TZ', 'AY', 'AZ'].every((name) => validation.prediction.half_width[name] < 1),
+        JSON.stringify(validation.prediction.half_width));
+
+    const verdictHtml = app.el('verdict-panel').innerHTML;
+    const statsHtml = app.el('statistics-panel').innerHTML;
+    check('verdict panel names the grade', new RegExp(validation.verdict.grade).test(verdictHtml));
+    check('verdict panel lists the checks', /Every check, and the number behind it/.test(verdictHtml));
+    check('statistics panel explains reduced chi-square',
+        /Reduced chi-square/.test(statsHtml));
+    check('statistics panel separates the two precisions',
+        /within a round/.test(statsHtml) && /between rounds/.test(statsHtml));
+    check('statistics panel explains the prediction interval',
+        /what the machine will actually do next time/.test(statsHtml));
+    check('no NaN in the validation markup',
+        !/NaN/.test(verdictHtml + statsHtml));
+
+    const validationCharts = app.el('validation-charts').innerHTML;
+    check('agreement chart drawn', validationCharts.includes('id="chart-agreement"'));
+    check('predicted-vs-measured chart drawn', validationCharts.includes('id="chart-predicted"'));
+    check('validation charts are inline SVG', /<svg/.test(validationCharts));
+    check('no NaN in the validation charts', !/NaN/.test(validationCharts));
+
+    section('A tight-looking fit on disagreeing rounds is caught');
+    // The regression that started this: five real rounds, one repeating its zero
+    // exactly. The tool used to weight that round 1e6 against 556 for the others,
+    // collapse onto it, and claim 3.3 microns of confidence on rounds that
+    // disagreed by 250. It must now refuse to call that trustworthy.
+    const REPORTED = [
+        { tz: 607.681, ay: 280.405, az: 407.518, r: 0.000, a1: 0.000, a2: 0.150, b1: 0.130, b2: 0.000 },
+        { tz: 607.681, ay: 280.405, az: 407.668, r: 0.000, a1: 0.000, a2: 0.160, b1: 0.130, b2: 0.020 },
+        { tz: 607.681, ay: 280.390, az: 407.518, r: 0.100, a1: 0.090, a2: 0.150, b1: 0.130, b2: 0.130 },
+        { tz: 607.681, ay: 280.405, az: 407.688, r: 0.200, a1: 0.210, a2: 0.160, b1: 0.180, b2: 0.250 },
+        { tz: 607.661, ay: 280.390, az: 407.668, r: 0.300, a1: 0.280, a2: 0.280, b1: 0.300, b2: 0.340 },
+    ];
+    const badDocReported = buildDocumentFromMarkup().doc;
+    const reportedApp = new CalibratorApp({ api, document: badDocReported, storage: memoryStorage() });
+    await reportedApp.init();
+    REPORTED.forEach((values, index) => fillRow(reportedApp, index, values));
+    await reportedApp.calculateBatch();
+    const reported = reportedApp.estimateResult.estimate;
+
+    check('the reported data set is not called trustworthy',
+        reported.validation.verdict.grade !== 'trustworthy',
+        reported.validation.verdict.grade);
+    check('the standard error is no longer 30x smaller than the residuals',
+        reported.rmse / reported.standard_error.TZ < 6,
+        `${(reported.rmse / reported.standard_error.TZ).toFixed(1)}x`);
+    check('the rounds are reported as inconsistent',
+        reported.validation.consistency.consistent === false);
+    check('the error bars are widened',
+        reported.validation.consistency.inflation > 1,
+        String(reported.validation.consistency.inflation));
+    check('the widened figure is shown on the answer card',
+        /Widened for disagreement/.test(reportedApp.el('estimate-panel').innerHTML));
+    check('cross-validation rejects the set',
+        reported.validation.cross_validation.trustworthy === false);
+    check('the tool-geometry correlation is caught',
+        reported.tool_diagnostics.correlated === true,
+        String(reported.tool_diagnostics.correlation_with_common_mode));
+
+    section('Adjust module: nudge a value and everything re-checks');
+    check('adjust section revealed',
+        !reportedApp.el('adjust-section').classList.contains('hidden'));
+    check('adjust starts at the fitted values', (() => {
+        const candidate = reportedApp.collectCandidate();
+        return candidate && ['TZ', 'AY', 'AZ'].every(
+            (name) => Math.abs(candidate[name] - Number(reported.master[name].toFixed(4))) < 1e-9
+        );
+    })(), JSON.stringify(reportedApp.collectCandidate()));
+    check('the fitted candidate was scored', !!reportedApp.adjustResult?.adjust);
+
+    const baseline = reportedApp.adjustResult.adjust.rms_error;
+    reportedApp.stepAdjust('TZ', 50);
+    const stepped = reportedApp.collectCandidate();
+    check('stepping moves the value by exactly 50 microns',
+        Math.abs(stepped.TZ - (Number(reported.master.TZ.toFixed(4)) + 0.05)) < 1e-9,
+        String(stepped.TZ));
+    await reportedApp.scoreCandidate();
+    check('moving away from the fit increases the miss',
+        reportedApp.adjustResult.adjust.rms_error > baseline,
+        `${reportedApp.adjustResult.adjust.rms_error} vs ${baseline}`);
+    check('the adjust status says a value moved',
+        (reportedApp.renderAdjustStatus(),
+            /moved from the fit/.test(reportedApp.el('adjust-status').textContent)),
+        reportedApp.el('adjust-status').textContent);
+
+    reportedApp.resetAdjust();
+    await reportedApp.scoreCandidate();
+    check('resetting returns to the fitted miss',
+        Math.abs(reportedApp.adjustResult.adjust.rms_error - baseline) < 1e-9);
+    check('status returns to the fitted values',
+        (reportedApp.renderAdjustStatus(),
+            /at the fitted values/.test(reportedApp.el('adjust-status').textContent)),
+        reportedApp.el('adjust-status').textContent);
+
+    reportedApp.el('adj-tz').value = '607.61239';
+    reportedApp.roundAdjust();
+    check('rounding to microns keeps four decimals',
+        reportedApp.el('adj-tz').value === '607.6120',
+        reportedApp.el('adj-tz').value);
+
+    const adjustHtml = reportedApp.el('adjust-result').innerHTML;
+    check('adjust shows measured minus predicted per station',
+        /Measured minus predicted/.test(adjustHtml));
+    check('adjust names the noise allowance', /Noise allowance/.test(adjustHtml));
+    check('adjust reports a row per test case',
+        (adjustHtml.match(/<tr/g) || []).length >= MIN_TEST_CASES);
+    check('no NaN in the adjust markup', !/NaN/.test(adjustHtml));
+
+    section('The forward model is the exact inverse of the fit');
+    // If these two ever disagree, the adjust module is lying about the fit.
+    const perfect = await api.adjust(
+        REPORTED.map((values) => ({
+            machine: { x: values.tz, y: values.ay, z: values.az },
+            master: { TZ: values.tz, AY: values.ay, AZ: values.az },
+            readings: {
+                tool_output: values.r, A1: values.a1, A2: values.a2,
+                B1: values.b1, B2: values.b2,
+            },
+        })),
+        reported.master
+    );
+    check('the adjust endpoint scores the fitted answer', perfect.adjust.available === true);
+    check('predicted plus error returns the measurement',
+        perfect.adjust.per_case.every((entry) =>
+            ['A1', 'A2', 'B1', 'B2'].every(
+                (station) =>
+                    Math.abs(
+                        entry.predicted[station] + entry.error[station] - entry.measured[station]
+                    ) < 1e-9
+            )));
+    check('a prediction carries no drift',
+        perfect.adjust.per_case.every(
+            (entry) => Math.abs(entry.predicted.B2 - entry.predicted.A1) < 1e-9));
 
     section('Charts are rendered from the fit, not derived in the browser');
     const chartsHtml = app.el('charts-panel').innerHTML;

@@ -143,6 +143,18 @@ def build_blueprint(service: CalibrationService | None = None,
                         "with the common mode instead."
                     ),
                 },
+                "adjust_request": {
+                    "test_cases": "list of trial objects, at least the minimum",
+                    "candidate": (
+                        "object, required -- {\"TZ\": 607.6107, \"AY\": 280.4747, "
+                        "\"AZ\": 407.5284}. All three axes are required: a "
+                        "candidate is a complete alternative answer, so a missing "
+                        "axis would silently score something other than what was "
+                        "asked about. The response reports, per round and per "
+                        "station, what the machine would have read under this "
+                        "candidate against what it actually read."
+                    ),
+                },
             }
         )
 
@@ -184,6 +196,16 @@ def build_blueprint(service: CalibrationService | None = None,
         operator can re-key a value and re-fit without recording anything.
         """
         return jsonify(svc.estimate(_json_body()))
+
+    @bp.post("/adjust")
+    def adjust() -> Response:
+        """Score a hand-adjusted master data set against the measured rounds.
+
+        Runs the estimator's physics FORWARDS: given candidate values, what should
+        each round have read?  That makes a nudged value checkable instead of a
+        guess, and it cannot disagree with the fit because it shares the same basis.
+        """
+        return jsonify(svc.adjust(_json_body()))
 
     @bp.post("/runs/<run_id>/preview")
     def preview_trial(run_id: str) -> Response:

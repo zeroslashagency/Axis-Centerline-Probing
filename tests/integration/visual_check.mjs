@@ -389,6 +389,135 @@ async function main() {
     await new Promise((resolve) => setTimeout(resolve, 800));
     await cdp.screenshot('02-fitted-master-data.png');
 
+    console.log('\nValidation section renders the trust evidence');
+    const trust = await cdp.evaluate(`(() => {
+        const section = document.getElementById('validation-section');
+        const verdict = document.getElementById('verdict-panel');
+        const stats = document.getElementById('statistics-panel');
+        const charts = document.getElementById('validation-charts');
+        const text = (verdict.textContent + ' ' + stats.textContent).replace(/\\s+/g, ' ');
+        return {
+            visible: !section.classList.contains('hidden'),
+            verdictHeight: Math.round(verdict.getBoundingClientRect().height),
+            statsHeight: Math.round(stats.getBoundingClientRect().height),
+            checkRows: verdict.querySelectorAll('[class*="border-white/5"]').length,
+            hasGrade: /trustworthy|provisional/.test(text),
+            hasChiSquare: /chi-square/i.test(text),
+            hasRepeatability: /repeatability/i.test(text),
+            hasHeldOut: /held-out/i.test(text),
+            hasPrediction: /next round/i.test(text),
+            chartCount: charts.querySelectorAll('svg').length,
+            chartsSized: [...charts.querySelectorAll('svg')].every(s => {
+                const r = s.getBoundingClientRect();
+                return r.width > 100 && r.height > 60;
+            }),
+            drawnShapes: [...charts.querySelectorAll('svg')].reduce(
+                (t, s) => t + s.querySelectorAll('circle,rect,line,path').length, 0),
+            hasNaN: /NaN/.test(verdict.innerHTML + stats.innerHTML + charts.innerHTML),
+        };
+    })()`);
+    check('validation section revealed', trust.visible === true);
+    check('verdict panel has real height', trust.verdictHeight > 200,
+        String(trust.verdictHeight));
+    check('statistics panel has real height', trust.statsHeight > 150,
+        String(trust.statsHeight));
+    check('the verdict states a grade', trust.hasGrade === true);
+    check('reduced chi-square is explained', trust.hasChiSquare === true);
+    check('repeatability is separated from reproducibility',
+        trust.hasRepeatability === true);
+    check('cross-validation is shown', trust.hasHeldOut === true);
+    check('the next-round prediction is shown', trust.hasPrediction === true);
+    check('both validation charts drawn', trust.chartCount === 2,
+        String(trust.chartCount));
+    check('validation charts have real size', trust.chartsSized === true);
+    check('validation charts drew geometry', trust.drawnShapes > 20,
+        String(trust.drawnShapes));
+    check('no NaN in the validation markup', trust.hasNaN === false);
+
+    await cdp.evaluate(`document.getElementById('validation-section').scrollIntoView()`);
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    await cdp.screenshot('11-validation.png');
+
+    console.log('\nAdjust module re-checks a nudged value against every round');
+    const adjustInitial = await cdp.evaluate(`(() => {
+        const section = document.getElementById('adjust-section');
+        const panel = document.getElementById('adjust-panel');
+        const result = document.getElementById('adjust-result');
+        return {
+            visible: !section.classList.contains('hidden'),
+            open: document.getElementById('adjust-details').open,
+            boxes: ['adj-tz','adj-ay','adj-az'].map(id => document.getElementById(id)?.value),
+            stepButtons: panel.querySelectorAll('[data-adjust-step]').length,
+            resultHeight: Math.round(result.getBoundingClientRect().height),
+            status: document.getElementById('adjust-status').textContent.trim(),
+            rows: result.querySelectorAll('tbody tr').length,
+        };
+    })()`);
+    check('adjust section revealed', adjustInitial.visible === true);
+    check('adjust starts expanded', adjustInitial.open === true);
+    check('three value boxes carry the fitted values',
+        adjustInitial.boxes.every(v => /^\d+\.\d{4}$/.test(v || '')),
+        JSON.stringify(adjustInitial.boxes));
+    check('step buttons rendered for every axis', adjustInitial.stepButtons === 18,
+        String(adjustInitial.stepButtons));
+    check('the fitted candidate was scored on open', adjustInitial.resultHeight > 200,
+        String(adjustInitial.resultHeight));
+    check('status starts at the fitted values',
+        /at the fitted values/.test(adjustInitial.status), adjustInitial.status);
+    check('one row per test case in the prediction table', adjustInitial.rows >= 5,
+        String(adjustInitial.rows));
+
+    // Stepping must move the number AND change the scored miss. A panel that
+    // renders but does not recompute is the failure mode worth catching.
+    const adjustStepped = await cdp.evaluate(`(async () => {
+        const readMiss = () => {
+            const match = /Average miss\\s*([\\d.]+)/.exec(
+                document.getElementById('adjust-result').textContent.replace(/\\s+/g, ' ')
+            );
+            return match ? Number(match[1]) : null;
+        };
+        const before = readMiss();
+        const beforeValue = document.getElementById('adj-tz').value;
+        document.querySelector('[data-adjust-step="TZ"][data-step="50"]').click();
+        await new Promise(r => setTimeout(r, 1400));
+        return {
+            before,
+            after: readMiss(),
+            beforeValue,
+            afterValue: document.getElementById('adj-tz').value,
+            status: document.getElementById('adjust-status').textContent.trim(),
+            delta: document.querySelector('[data-adjust-delta="TZ"]').textContent.trim(),
+        };
+    })()`);
+    check('stepping moved the value by 50 microns',
+        Math.abs(Number(adjustStepped.afterValue) - Number(adjustStepped.beforeValue) - 0.05) < 1e-9,
+        `${adjustStepped.beforeValue} -> ${adjustStepped.afterValue}`);
+    check('the delta readout shows the move',
+        /\+50\.0/.test(adjustStepped.delta), adjustStepped.delta);
+    check('the status line notices the move',
+        /moved from the fit/.test(adjustStepped.status), adjustStepped.status);
+    check('the scored miss actually recomputed',
+        adjustStepped.after !== null && adjustStepped.after > adjustStepped.before,
+        `${adjustStepped.before} -> ${adjustStepped.after}`);
+
+    await cdp.evaluate(`document.getElementById('adjust-section').scrollIntoView()`);
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    await cdp.screenshot('12-adjust.png');
+
+    const adjustReset = await cdp.evaluate(`(async () => {
+        document.getElementById('btn-adjust-reset').click();
+        await new Promise(r => setTimeout(r, 1400));
+        return {
+            value: document.getElementById('adj-tz').value,
+            status: document.getElementById('adjust-status').textContent.trim(),
+        };
+    })()`);
+    check('reset returns to the fitted value',
+        adjustReset.value === adjustStepped.beforeValue,
+        `${adjustReset.value} vs ${adjustStepped.beforeValue}`);
+    check('reset clears the moved status',
+        /at the fitted values/.test(adjustReset.status), adjustReset.status);
+
     console.log('\nCharts draw after the fit');
     // The charts are hand-built SVG. A NaN in a coordinate silently blanks a path
     // rather than throwing, so these checks measure the rendered geometry rather

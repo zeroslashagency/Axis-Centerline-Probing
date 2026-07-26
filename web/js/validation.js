@@ -1,0 +1,474 @@
+/**
+ * Validation: the panel that answers "how do I know this number is right?"
+ *
+ * WHY THIS EXISTS
+ * ---------------
+ * The tool used to report a fitted value with a tight error bar and nothing else.
+ * On a real five-round data set it claimed +/-3.3 microns of confidence about
+ * rounds that disagreed with each other by 250 microns. The number was not a lie
+ * in the arithmetic sense -- it was the correct standard error of a fit that had
+ * collapsed onto one round -- but it was useless, and worse, it was persuasive.
+ *
+ * Everything here exists to make a fit argue for itself, or admit it cannot:
+ *
+ *   Verdict          six named checks, each pass/fail with the statistic behind it
+ *   Two error bars   internal, and inflated when the rounds disagree (Birge)
+ *   Variance split   repeatability (within a round) vs reproducibility (between)
+ *   Cross-validation hold each round back, predict it from the others, compare
+ *   Prediction band  what the NEXT round should read, which is checkable tomorrow
+ *
+ * The rule the panel follows: never show a conclusion without the number it rests
+ * on, and never show a number the operator cannot act on.
+ */
+
+import { escapeHtml, fmt, microns, signed } from './render.js';
+
+const GRADE_STYLE = {
+    trustworthy: {
+        badge: 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20',
+        panel: 'from-emerald-500/10 to-emerald-600/5 border-emerald-500/25',
+        text: 'text-emerald-400',
+    },
+    provisional: {
+        badge: 'bg-yellow-500/10 text-yellow-400 border border-yellow-500/20',
+        panel: 'from-yellow-500/10 to-yellow-600/5 border-yellow-500/25',
+        text: 'text-yellow-400',
+    },
+    'not trustworthy': {
+        badge: 'bg-red-500/10 text-red-300 border border-red-500/20',
+        panel: 'from-red-500/10 to-red-600/5 border-red-500/30',
+        text: 'text-red-300',
+    },
+};
+
+function gradeStyle(grade) {
+    return GRADE_STYLE[grade] || GRADE_STYLE.provisional;
+}
+
+/** µm with a sign, for a value in mm. Absent values read as an em dash. */
+function um(value, decimals = 1) {
+    if (value === null || value === undefined || !Number.isFinite(Number(value))) {
+        return '&mdash;';
+    }
+    return `${(Number(value) * 1000).toFixed(decimals)} &micro;m`;
+}
+
+function ratio(value, decimals = 2) {
+    if (value === null || value === undefined || !Number.isFinite(Number(value))) {
+        return '&mdash;';
+    }
+    return Number(value).toFixed(decimals);
+}
+
+/**
+ * The verdict: one answer, six reasons.
+ *
+ * Leads with the plain-language call because that is what an operator needs
+ * first, then every check with its own statistic so the call can be audited
+ * rather than taken on faith.
+ */
+export function verdictPanel(estimate) {
+    const validation = estimate?.validation;
+    if (!validation?.verdict) return '';
+
+    const { verdict } = validation;
+    const style = gradeStyle(verdict.grade);
+
+    const checks = (verdict.checks || [])
+        .map(
+            (check) => `
+<div class="flex items-start gap-3 py-2.5 border-b border-white/5 last:border-0">
+    <span class="mt-0.5 shrink-0 ${check.pass ? 'text-emerald-400' : 'text-red-400'}"
+          aria-hidden="true">${check.pass ? '&check;' : '&times;'}</span>
+    <div class="min-w-0 flex-1">
+        <p class="text-sm text-white/80">${escapeHtml(check.name)}</p>
+        <p class="text-xs text-white/40 leading-relaxed">${escapeHtml(check.detail || '')}</p>
+    </div>
+    <span class="mono text-xs shrink-0 ${check.pass ? 'text-white/40' : 'text-red-300'}">
+        ${escapeHtml(check.statistic || '')}
+    </span>
+</div>`
+        )
+        .join('');
+
+    return `
+<div class="space-y-6">
+    <div class="flex items-baseline gap-3 flex-wrap">
+        <span class="field-label">Validation</span>
+        <span class="badge ${style.badge}">${escapeHtml(verdict.grade)}</span>
+        <span class="text-xs text-white/40">
+            ${verdict.checks_passed} of ${verdict.checks_total} checks passed
+        </span>
+    </div>
+
+    <div class="bg-gradient-to-br ${style.panel} border rounded-3xl p-6 md:p-8 space-y-2">
+        <p class="field-label">Can this answer be trusted</p>
+        <p class="text-xl md:text-2xl font-semibold tracking-tight ${style.text}">
+            ${escapeHtml(verdict.headline || '')}
+        </p>
+        <p class="text-white/60 leading-relaxed text-sm">${escapeHtml(verdict.detail || '')}</p>
+    </div>
+
+    <div class="bg-white/5 rounded-2xl p-5 border border-white/10">
+        <p class="field-label mb-2">Every check, and the number behind it</p>
+        ${checks}
+    </div>
+</div>`;
+}
+
+/**
+ * The statistics, four cards.
+ *
+ * Each one names what it measures, what value would be good, and what this fit
+ * actually got -- in that order, because a statistic with no reference point is
+ * decoration.
+ */
+export function statisticsPanel(estimate) {
+    const validation = estimate?.validation;
+    if (!validation) return '';
+
+    const consistency = validation.consistency || {};
+    const components = validation.variance_components || {};
+    const cv = validation.cross_validation || {};
+    const prediction = validation.prediction || {};
+
+    const card = (title, value, tone, lines, footnote) => `
+<div class="bg-white/5 rounded-2xl p-5 border ${tone}">
+    <p class="field-label mb-2">${title}</p>
+    <p class="mono text-2xl ${tone.includes('red') ? 'text-red-300' : tone.includes('yellow') ? 'text-yellow-400' : 'text-white'} leading-none mb-3">
+        ${value}
+    </p>
+    <div class="space-y-1 text-xs">${lines}</div>
+    ${footnote ? `<p class="text-[10px] text-white/25 mt-3 leading-relaxed">${footnote}</p>` : ''}
+</div>`;
+
+    const line = (label, value, tone = 'text-white/70') =>
+        `<p class="text-white/50">${label} <span class="mono ${tone}">${value}</span></p>`;
+
+    const consistencyTone = consistency.consistent
+        ? 'border-white/10'
+        : 'border-red-500/30';
+    const componentsTone = components.stable ? 'border-white/10' : 'border-yellow-500/30';
+    const cvTone = cv.trustworthy === false ? 'border-red-500/30' : 'border-white/10';
+
+    return `
+<div class="space-y-4">
+    <div>
+        <p class="field-label mb-1">Statistics</p>
+        <h3 class="text-xl text-white">What the numbers say about the numbers</h3>
+    </div>
+
+    <div class="grid md:grid-cols-2 xl:grid-cols-4 gap-4">
+
+        ${card(
+            'Scatter vs repeatability',
+            ratio(consistency.reduced_chi_square),
+            consistencyTone,
+            line('should be near', '1.00') +
+                line(
+                    'acceptable band',
+                    `${ratio((consistency.acceptable_range || [])[0], 1)} &ndash; ${ratio((consistency.acceptable_range || [])[1], 1)}`
+                ) +
+                line('Birge ratio', ratio(consistency.birge_ratio)),
+            'Reduced chi-square: the spread between rounds divided by the spread each round ' +
+                'predicts from its own repeat reading. Above the band, the rounds disagree by more ' +
+                'than measurement noise explains.'
+        )}
+
+        ${card(
+            'Repeatability vs reproducibility',
+            ratio(components.ratio),
+            componentsTone,
+            line('within a round', um(components.repeatability)) +
+                line('between rounds', um(components.reproducibility)) +
+                line(
+                    'F test',
+                    `${ratio(components.f_statistic, 1)} vs ${ratio(components.f_critical, 1)} limit`
+                ),
+            'Two different kinds of precision. The first is how well one round repeats itself; ' +
+                'the second is how well two rounds agree. If the second is much larger, something ' +
+                'changes between rounds.'
+        )}
+
+        ${card(
+            'Predicts a held-out round',
+            cv.available ? `${ratio(cv.ratio, 1)}&times;` : '&mdash;',
+            cvTone,
+            cv.available
+                ? line('actual miss', um(cv.rms_error)) +
+                      line('noise allows', um(cv.expected_error)) +
+                      line(
+                          'worst round',
+                          cv.worst ? `#${cv.worst.position} at ${um(cv.worst.error)}` : '&mdash;'
+                      )
+                : line('needs', 'three or more rounds'),
+            'Each round is dropped, the answer is refitted from the rest, and the dropped round ' +
+                'is predicted. 1x means the rounds predict each other as well as the indicator allows.'
+        )}
+
+        ${card(
+            'Next round should read',
+            um(prediction.half_width?.TZ),
+            'border-white/10',
+            line('process scatter', um(prediction.residual_sigma)) +
+                line('TZ band', `&plusmn;${um(prediction.half_width?.TZ)}`) +
+                line('AZ band', `&plusmn;${um(prediction.half_width?.AZ)}`),
+            'A prediction interval, not a confidence interval. The confidence interval says how ' +
+                'well the parameter is known; this says what the machine will actually do next time. ' +
+                'Check a verification round against this.'
+        )}
+
+    </div>
+
+    ${
+        consistency.inflated
+            ? `
+    <div class="bg-yellow-500/5 border border-yellow-500/25 rounded-2xl p-6 space-y-3">
+        <p class="badge bg-yellow-500/10 text-yellow-400 border border-yellow-500/20">
+            Error bars widened ${ratio(consistency.inflation, 2)}&times;
+        </p>
+        <p class="text-sm text-white/60 leading-relaxed">
+            The rounds disagree with each other by more than their own repeatability explains, so the
+            internal error bar understates the real uncertainty. Every interval has been inflated by
+            the Birge ratio &mdash; the same correction national metrology institutes apply to
+            disagreeing measurements of a physical constant. Decide on the wider figure.
+        </p>
+        <div class="grid sm:grid-cols-3 gap-3">
+            ${['TZ', 'AY', 'AZ']
+                .map(
+                    (name) => `
+            <div class="bg-white/5 rounded-xl p-4 border border-white/10">
+                <p class="mono text-xs text-sky-400 mb-1">${name}</p>
+                <p class="text-xs text-white/40">
+                    internal <span class="mono text-white/60">&plusmn;${um(estimate.standard_error?.[name])}</span>
+                </p>
+                <p class="text-xs text-white/40">
+                    use this <span class="mono text-yellow-300">&plusmn;${um(estimate.standard_error_external?.[name])}</span>
+                </p>
+            </div>`
+                )
+                .join('')}
+        </div>
+    </div>`
+            : ''
+    }
+</div>`;
+}
+
+/**
+ * Agreement chart: every round's own opinion against the fitted answer.
+ *
+ * This is the chart that answers "approximately we achieved this". Each round
+ * independently implies a value for the parameter; this plots all of them in
+ * microns from the consensus, with the repeatability envelope shaded. Rounds
+ * inside the band agree to within measurement noise. Rounds outside it do not,
+ * and the operator can see which.
+ */
+export function agreementChart(estimate) {
+    const agreement = estimate?.diagnostics?.agreement;
+    if (!agreement?.series) return '';
+
+    const names = ['TZ', 'AY', 'AZ'];
+    const colours = { TZ: '#38bdf8', AY: '#a78bfa', AZ: '#fb923c' };
+
+    const all = [];
+    names.forEach((name) => {
+        (agreement.series[name] || []).forEach((entry) =>
+            all.push(Number(entry.deviation) * 1000)
+        );
+    });
+    if (!all.length) return '';
+
+    const envelope = Number(agreement.envelope || 0) * 1000;
+    const extent = Math.max(Math.max(...all.map(Math.abs)), envelope * 2, 2) * 1.2;
+
+    const width = 640;
+    const height = 250;
+    const left = 58;
+    const right = width - 18;
+    const top = 24;
+    const bottom = height - 44;
+
+    const project = (value) =>
+        bottom - ((Number(value) + extent) / (2 * extent)) * (bottom - top);
+    const zero = project(0);
+
+    const positions = (agreement.series.TZ || []).map((entry) => entry.position);
+    const step = positions.length > 1 ? (right - left) / (positions.length - 1) : 0;
+    const projectX = (index) =>
+        positions.length > 1 ? left + step * index : (left + right) / 2;
+
+    // Shaded 2-sigma repeatability band: the honest "same within noise" zone.
+    const bandTop = project(2 * envelope);
+    const bandBottom = project(-2 * envelope);
+    const envelopeBand =
+        envelope > 0
+            ? `<rect x="${left}" y="${bandTop.toFixed(1)}" width="${right - left}"
+                 height="${Math.max(bandBottom - bandTop, 1).toFixed(1)}"
+                 fill="rgba(52,211,153,0.08)" />`
+            : '';
+
+    const shapes = names
+        .map((name) =>
+            (agreement.series[name] || [])
+                .map((entry, index) => {
+                    const y = project(Number(entry.deviation) * 1000);
+                    const x = projectX(index) + (names.indexOf(name) - 1) * 6;
+                    const outside = Math.abs(Number(entry.deviation) * 1000) > 2 * envelope;
+                    return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.5"
+                        fill="${outside ? '#f87171' : colours[name]}"
+                        ${outside ? '' : 'opacity="0.9"'} />`;
+                })
+                .join('')
+        )
+        .join('');
+
+    const axis =
+        `<line x1="${left}" y1="${zero.toFixed(1)}" x2="${right}" y2="${zero.toFixed(1)}"
+            stroke="rgba(255,255,255,0.25)" stroke-width="1" />` +
+        `<line x1="${left}" y1="${top}" x2="${left}" y2="${bottom}"
+            stroke="rgba(255,255,255,0.18)" />`;
+
+    const label = (x, y, content, anchor = 'middle', fill = 'rgba(255,255,255,0.45)') =>
+        `<text x="${x}" y="${y}" text-anchor="${anchor}" fill="${fill}" font-size="10"
+            font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${content}</text>`;
+
+    const caseLabels = positions
+        .map((position, index) => label(projectX(index), bottom + 16, `#${position}`))
+        .join('');
+
+    const legend = names
+        .map((name, index) => {
+            const x = left + index * 70;
+            return (
+                `<circle cx="${x}" cy="${height - 10}" r="3.5" fill="${colours[name]}" />` +
+                label(x + 8, height - 6, name, 'start')
+            );
+        })
+        .join('');
+
+    return `
+<figure class="chart-card" id="chart-agreement">
+    <figcaption>
+        <span class="chart-title">Do the rounds agree with the answer</span>
+        <span class="chart-subtitle">
+            each round's own value, microns from the fit &middot; green band is measurement noise
+        </span>
+    </figcaption>
+    <svg viewBox="0 0 ${width} ${height}" class="chart-svg" role="img"
+         preserveAspectRatio="none" aria-label="Agreement between rounds and the fitted answer">
+        ${envelopeBand}
+        ${axis}
+        ${label(left - 6, top + 4, `+${extent.toFixed(0)}`, 'end')}
+        ${label(left - 6, zero + 3, '0', 'end')}
+        ${label(left - 6, bottom, `-${extent.toFixed(0)}`, 'end')}
+        ${label(left - 46, top - 10, '&#181;m', 'start')}
+        ${shapes}
+        ${caseLabels}
+        ${legend}
+    </svg>
+    <p class="chart-foot">
+        Every point is one round's independent opinion of that parameter. Inside the green band the
+        rounds agree to within their own repeatability (&plusmn;2&sigma; = ${um(agreement.envelope * 2)}).
+        Red points sit outside it, which means the disagreement is real and not noise.
+    </p>
+</figure>`;
+}
+
+/**
+ * Predicted-vs-measured, straight from cross-validation.
+ *
+ * The most honest chart in the tool: each point is a round that was HELD BACK,
+ * predicted from the others. Points on the diagonal mean the set is genuinely
+ * reproducible; scatter off it means the fit only agrees with itself because it
+ * saw the data.
+ */
+export function predictedVsMeasuredChart(estimate) {
+    const points = estimate?.diagnostics?.predicted_vs_measured || [];
+    if (points.length < 3) return '';
+
+    const colours = { TZ: '#38bdf8', AY: '#a78bfa', AZ: '#fb923c' };
+
+    // Plot in microns relative to each parameter's own mean, so three values
+    // hundreds of millimetres apart share one axis without collapsing to a dot.
+    const byParameter = {};
+    points.forEach((point) => {
+        (byParameter[point.parameter] = byParameter[point.parameter] || []).push(point);
+    });
+
+    const scaled = [];
+    Object.entries(byParameter).forEach(([name, entries]) => {
+        const mean =
+            entries.reduce((sum, entry) => sum + Number(entry.measured), 0) / entries.length;
+        entries.forEach((entry) => {
+            scaled.push({
+                parameter: name,
+                position: entry.position,
+                measured: (Number(entry.measured) - mean) * 1000,
+                predicted: (Number(entry.predicted) - mean) * 1000,
+                error: Number(entry.error) * 1000,
+            });
+        });
+    });
+
+    const values = scaled.flatMap((point) => [point.measured, point.predicted]);
+    const extent = Math.max(Math.max(...values.map(Math.abs)), 2) * 1.15;
+
+    const size = 320;
+    const left = 46;
+    const right = size - 16;
+    const top = 22;
+    const bottom = size - 40;
+
+    const projectX = (value) => left + ((value + extent) / (2 * extent)) * (right - left);
+    const projectY = (value) => bottom - ((value + extent) / (2 * extent)) * (bottom - top);
+
+    const diagonal = `<line x1="${projectX(-extent).toFixed(1)}" y1="${projectY(-extent).toFixed(1)}"
+        x2="${projectX(extent).toFixed(1)}" y2="${projectY(extent).toFixed(1)}"
+        stroke="rgba(255,255,255,0.2)" stroke-dasharray="4 4" />`;
+
+    const dots = scaled
+        .map(
+            (point) => `<circle cx="${projectX(point.measured).toFixed(1)}"
+            cy="${projectY(point.predicted).toFixed(1)}" r="3"
+            fill="${colours[point.parameter] || '#38bdf8'}" opacity="0.9" />`
+        )
+        .join('');
+
+    const label = (x, y, content, anchor = 'middle') =>
+        `<text x="${x}" y="${y}" text-anchor="${anchor}" fill="rgba(255,255,255,0.45)"
+            font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${content}</text>`;
+
+    const cv = estimate?.validation?.cross_validation || {};
+
+    return `
+<figure class="chart-card" id="chart-predicted">
+    <figcaption>
+        <span class="chart-title">Held-out round: predicted vs measured</span>
+        <span class="chart-subtitle">each round predicted from the others, microns</span>
+    </figcaption>
+    <svg viewBox="0 0 ${size} ${size}" class="chart-svg" role="img"
+         preserveAspectRatio="none" aria-label="Predicted versus measured for held-out rounds">
+        ${diagonal}
+        <line x1="${left}" y1="${bottom}" x2="${right}" y2="${bottom}" stroke="rgba(255,255,255,0.18)" />
+        <line x1="${left}" y1="${top}" x2="${left}" y2="${bottom}" stroke="rgba(255,255,255,0.18)" />
+        ${dots}
+        ${label((left + right) / 2, size - 8, 'measured')}
+        ${label(left - 36, top - 6, 'predicted', 'start')}
+    </svg>
+    <p class="chart-foot">
+        Points on the dashed line mean the other rounds predicted this one correctly. The scatter is
+        ${um(cv.rms_error)} against ${um(cv.expected_error)} that measurement noise alone would give
+        &mdash; ${ratio(cv.ratio, 1)}&times;.
+    </p>
+</figure>`;
+}
+
+/** Both validation charts, side by side with the rest of the analysis. */
+export function validationCharts(estimate) {
+    const charts = [agreementChart(estimate), predictedVsMeasuredChart(estimate)].filter(
+        Boolean
+    );
+    if (!charts.length) return '';
+    return charts.join('');
+}
