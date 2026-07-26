@@ -350,11 +350,12 @@ class TestPredictionInterval(unittest.TestCase):
             self.assertGreater(half, 0.0)
 
     def test_the_residual_sigma_is_in_millimetres(self):
+        """The reading sigma is the pooled repeatability, in mm."""
         estimate = estimate_master_data(build(REPORTED_ROWS))
-        sigma = estimate.validation["prediction"]["residual_sigma"]
-        # Comparable with the residuals it came from, within an order of magnitude.
-        self.assertLess(sigma, estimate.max_abs_residual * 5)
-        self.assertGreater(sigma, estimate.max_abs_residual / 50)
+        sigma = estimate.validation["prediction"]["reading_sigma"]
+        # Comparable with the repeatability it came from.
+        repeatability = estimate.validation["variance_components"]["repeatability"]
+        self.assertAlmostEqual(sigma, repeatability, places=6)
 
     def test_a_locked_axis_predicts_itself_exactly(self):
         estimate = estimate_master_data(

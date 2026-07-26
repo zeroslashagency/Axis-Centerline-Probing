@@ -17,7 +17,7 @@ import {
 } from './render.js';
 import { chartGrid, lockPanel, toolGeometryPanel } from './charts.js';
 import { DEFAULT_CONVENTIONS, refreshToolkit, toolkitPanel } from './toolkit.js';
-import { statisticsPanel, validationCharts, verdictPanel } from './validation.js';
+import { conventionCard, statisticsPanel, validationCharts, verdictPanel } from './validation.js';
 import { adjustPanel, adjustResult } from './adjust.js';
 
 const STORAGE_KEY = 'calibrator.runId';
@@ -552,6 +552,7 @@ export class CalibratorApp {
             this.show('lock-section', true);
 
             this.setHtml('verdict-panel', verdictPanel(estimate));
+            this.setHtml('convention-panel', conventionCard(estimate));
             this.setHtml('statistics-panel', statisticsPanel(estimate));
             this.setHtml('validation-charts', validationCharts(estimate));
             this.show('validation-section', true);

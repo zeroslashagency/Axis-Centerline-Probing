@@ -472,3 +472,148 @@ export function validationCharts(estimate) {
     if (!charts.length) return '';
     return charts.join('');
 }
+
+/**
+ * Setup convention card — Risk 1.
+ *
+ * When every round uses the same loaded master data, a completely reversed
+ * station order (A2 and B1 swapped) produces an answer that is wrong by exactly
+ * 2 × (loaded − truth) while every statistical check still passes with grade
+ * "trustworthy".  The only way the fit can detect the swap is when the loaded
+ * values vary between rounds, because then the two setups imply different slopes
+ * and only one of them fits.
+ *
+ * This card tells the operator plainly whether their current data set can catch
+ * a reversed setup, or whether they need to run extra rounds at a different
+ * loaded value to make the swap detectable.
+ */
+export function conventionCard(estimate) {
+    const convention = estimate?.validation?.convention;
+
+    // The server has not shipped the field yet — render nothing so the page
+    // never throws or shows an empty husk.
+    if (!convention) return '';
+
+    const { self_verifying, leverage_ratio, leverage_by_axis, detectable, note } = convention;
+
+    // ---- per-axis detectability indicators --------------------------------- //
+    const AXIS_COLOUR = {
+        TZ: { dot: 'bg-sky-400', label: 'text-sky-400' },
+        AY: { dot: 'bg-violet-400', label: 'text-violet-400' },
+        AZ: { dot: 'bg-orange-400', label: 'text-orange-400' },
+    };
+
+    const axisIndicators = ['TZ', 'AY', 'AZ'].map((name) => {
+        const detects = detectable?.[name] ?? null;
+        const lev = leverage_by_axis?.[name];
+        const colours = AXIS_COLOUR[name];
+
+        // detects === null means field absent — degrade gracefully
+        const indicatorColour =
+            detects === true
+                ? 'bg-emerald-500/15 border-emerald-500/30'
+                : detects === false
+                ? 'bg-yellow-500/10 border-yellow-500/30'
+                : 'bg-white/5 border-white/10';
+
+        const dotColour =
+            detects === true
+                ? 'bg-emerald-400'
+                : detects === false
+                ? 'bg-yellow-400'
+                : 'bg-white/30';
+
+        const detectText =
+            detects === true
+                ? 'detectable'
+                : detects === false
+                ? 'not detectable'
+                : '—';
+
+        const detectTextColour =
+            detects === true
+                ? 'text-emerald-400'
+                : detects === false
+                ? 'text-yellow-400'
+                : 'text-white/40';
+
+        return `
+<div class="flex flex-col gap-1 bg-white/[0.03] rounded-xl p-3 border ${indicatorColour}">
+    <div class="flex items-center gap-1.5">
+        <span class="w-2 h-2 rounded-full shrink-0 ${dotColour}" aria-hidden="true"></span>
+        <span class="mono text-xs ${colours.label} font-medium">${name}</span>
+    </div>
+    <span class="text-[11px] ${detectTextColour} leading-tight">${detectText}</span>
+    ${lev != null ? `<span class="text-[10px] text-white/30 mono">${Number(lev).toFixed(1)}&times;</span>` : ''}
+</div>`;
+    }).join('');
+
+    // ---- main panel body --------------------------------------------------- //
+    if (self_verifying === true) {
+        // Calm confirmation: the loaded values vary enough to catch a swap.
+        const levDisplay = leverage_ratio != null
+            ? `<span class="mono text-emerald-300">${Number(leverage_ratio).toFixed(1)}&times;</span>`
+            : '';
+
+        return `
+<div class="space-y-4" id="convention-card">
+    <div class="flex items-baseline gap-3 flex-wrap">
+        <span class="field-label">Setup convention</span>
+        <span class="badge bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
+              role="status" aria-label="Setup convention: self-verifying">self-verifying</span>
+        ${levDisplay ? `<span class="text-xs text-white/40">leverage ${levDisplay}</span>` : ''}
+    </div>
+
+    <div class="bg-emerald-500/5 border border-emerald-500/25 rounded-2xl p-5 space-y-3">
+        <p class="text-sm text-white/70 leading-relaxed">
+            The loaded master data varies enough between rounds for the fit to
+            distinguish a correctly-oriented setup from a reversed one.  If the
+            stations were swapped, the slope of the response would flip and the
+            residuals would blow up — so the data itself acts as a cross-check on
+            the convention.
+        </p>
+        ${note ? `<p class="text-xs text-white/40 leading-relaxed">${escapeHtml(note)}</p>` : ''}
+    </div>
+
+    <div class="grid grid-cols-3 gap-2" aria-label="Per-axis detectability">${axisIndicators}</div>
+</div>`;
+    }
+
+    // Warning: self_verifying === false or undefined/null.
+    // Must not rely on colour alone: includes text label, icon, and role="alert".
+    return `
+<div class="space-y-4" id="convention-card">
+    <div class="flex items-baseline gap-3 flex-wrap">
+        <span class="field-label">Setup convention</span>
+        <span class="badge bg-yellow-500/10 text-yellow-400 border border-yellow-500/20"
+              role="alert" aria-label="Setup convention warning: cannot self-verify">
+            <span aria-hidden="true">&#9888;&#xFE0E;</span> cannot self-verify
+        </span>
+    </div>
+
+    <div class="bg-yellow-500/5 border border-yellow-500/30 rounded-2xl p-5 space-y-3"
+         role="region" aria-label="Station-order warning">
+        <p class="text-sm font-medium text-yellow-200 leading-snug">
+            Every round carries the same loaded master data, so the fit cannot tell a
+            correctly-ordered setup from a reversed one.
+        </p>
+        <p class="text-sm text-white/60 leading-relaxed">
+            If the indicator stations were entered in the wrong order — A2 and B1
+            swapped — the tool would return an answer that is wrong by exactly twice the current offset, and every statistical check would still pass with
+            grade "trustworthy".  The error is invisible because all the checks are
+            computed on residuals about a fitted constant, and a consistent
+            reorientation of the whole set leaves no trace there.
+        </p>
+        <p class="text-sm text-white/60 leading-relaxed">
+            To make the swap detectable, run at least one round after changing the
+            loaded &Delta;AZ by approximately 50&nbsp;&micro;m (load a slightly
+            different value into the control before probing).  With spread in the
+            loaded values the fit has two distinct slopes to compare, and only the
+            correctly-oriented convention fits both.
+        </p>
+        ${note ? `<p class="text-xs text-white/40 leading-relaxed">${escapeHtml(note)}</p>` : ''}
+    </div>
+
+    <div class="grid grid-cols-3 gap-2" aria-label="Per-axis detectability">${axisIndicators}</div>
+</div>`;
+}

@@ -178,6 +178,27 @@ MODES: Dict[str, str] = {
 
 PARAMETERS: Tuple[str, str, str] = ("TZ", "AY", "AZ")
 
+#: Standard deviation gain of each reading mode relative to the indicator noise.
+#:
+#: Given i.i.d. indicator noise with sd s, each mode's scatter depends on how its
+#: readings combine:
+#:     common       = (A1+A2+B1+B2)/4  -> sd = s/2       (mean of 4)
+#:     symmetry     = (A1+B2-A2-B1)/4  -> sd = sqrt(4)s/4 = s/2  (sum of 4 scaled)
+#:     differential = (B1-A2)/2        -> sd = sqrt(2)s/2  (difference of 2 halved)
+#:     drift        = B2-A1            -> sd = sqrt(2)s    (difference of 2)
+#:
+#: These are the multipliers by which a round's reading sigma (estimated from
+#: drift) must be scaled to get each mode row's true observation noise.  Without
+#: this the fit treats all three mode rows as equally noisy, chi2/dof is wrong,
+#: and reported standard errors are too large (measured coverage was 76-79%
+#: instead of the nominal 95%).
+MODE_NOISE_GAIN: Dict[str, float] = {
+    "common": 0.5,
+    "symmetry": 0.5,
+    "differential": 1.0 / math.sqrt(2.0),
+    "drift": math.sqrt(2.0),
+}
+
 #: Test cases required before the estimator will return an answer.
 #:
 #: Three would be the bare algebraic minimum -- three unknowns, three rounds --
@@ -232,14 +253,50 @@ POOLED_SIGMA_FRACTION = 0.5
 #: efficiency against Gaussian noise while bounding an outlier's influence.
 HUBER_K = 1.345
 
+#: Number of independent noise estimates each round contributes.
+#:
+#: A round supplies three observation rows (one per axis) but only ONE reading of
+#: its own noise: the drift B2 - A1, the single station measured twice.  The
+#: variance behind every reported interval therefore rests on N numbers, not on
+#: the 3N rows, and `dof = 3N - 3` overstates it by a factor of three.
+#:
+#: This matters at the sizes this tool works at.  With five rounds the fit claims
+#: 12 degrees of freedom, t(12) = 2.179, when the scale estimate is closer to
+#: t(5) = 2.571 -- a 18% narrower interval than the data supports.  Measured 95%
+#: interval coverage was 76-79%; correcting the effective dof (with no other
+#: change) moved it to 88-92%.  GUM JCGM 100:2008 sec. G.4 is explicit that when
+#: uncertainty components carry different degrees of freedom the interval must be
+#: formed on the EFFECTIVE dof, and the repo's literature notes record the same
+#: conclusion for weighted least squares with estimated weights.
+NOISE_ESTIMATES_PER_ROUND = 1
+
 #: Reduced chi-square band that counts as "consistent with the assumed scatter".
 #:
-#: chi2/dof has expectation 1 when the sigmas are right.  Above the band the
-#: rounds disagree by more than their own repeatability explains; below it the
-#: sigmas are too pessimistic.  The band is deliberately wide because at the dof
-#: this tool works with (12 for five rounds) the chi-square distribution itself is
-#: broad: the 95% interval for chi2/12 is roughly [0.44, 1.75].
-CHI2_ACCEPTABLE = (0.4, 1.8)
+#: chi2/dof has expectation 1 when the sigmas are right.  Outside the band the set
+#: is called inconsistent -- ABOVE it because the rounds disagree by more than
+#: their own repeatability explains, and BELOW it because the sigmas themselves
+#: were inflated by a bad round (see `_consistency` for why low is not good news).
+#:
+#: The original band, (0.4, 1.8), came from the textbook 95% interval for chi2/12.
+#: That interval assumes sigmas fixed in advance, and these are estimated from the
+#: same readings, which makes the realised distribution both shifted and much
+#: heavier-tailed.  Measured over 200 clean sets of eight rounds at 15 microns:
+#: median 1.33, 2.5th percentile 0.39, 97.5th percentile 6.02.  The textbook band
+#: therefore rejected 38% of perfectly good data.
+#:
+#: Retuned against measured error rates across five scenarios (200 sets each,
+#: eight rounds, 15 micron noise), percentage falling inside the band:
+#:
+#:     band          clean   1 outlier   2 outliers   poor rep.   drift
+#:     (0.40, 1.8)     62%       78%         52%          11%       8%
+#:     (0.50, 5.0)     89%       63%         29%           4%      64%
+#:     (0.60, 5.0)     85%       48%         17%           1%      64%
+#:
+#: (0.60, 5.0) is the chosen trade: it accepts 85% of clean sets instead of 62%
+#: while cutting the two-outlier acceptance from 52% to 17%.  The old band looks
+#: better on "drift" only because it rejected almost everything, clean data
+#: included, which is not discrimination.
+CHI2_ACCEPTABLE = (0.6, 5.0)
 
 #: Birge ratio above which the reported uncertainty is inflated.
 #:
@@ -291,7 +348,29 @@ MIN_CASES_FOR_OUTLIER_FLAG = MIN_TEST_CASES
 #: Standardised residual beyond which a row is named to the operator.  Wider
 #: than the down-weighting threshold on purpose: influence is reduced early,
 #: blame is assigned late.
-OUTLIER_FLAG_SIGMA = 3.5
+#:
+#: Raised from 3.5 to 4.5 after measuring what the flag actually achieves.  Over
+#: 100 sets of eight rounds at 15 microns of noise, the fraction of sets with any
+#: row flagged:
+#:
+#:     threshold   clean   1 outlier (100um)   2 outliers   poor repeatability
+#:     3.5          39%          25%               9%              10%
+#:     4.5          18%           5%               1%               6%
+#:     6.0           7%           0%               0%               0%
+#:
+#: Note what this says: the flag fires MORE often on clean data than on data with a
+#: planted 100 micron outlier.  It carries no discriminating information, and the
+#: reason is structural -- the robust scale it standardises against is estimated
+#: from the same rows, so a real outlier inflates the very yardstick meant to
+#: measure it.  No threshold fixes that.
+#:
+#: What protects the answer is the Huber down-weighting, which does not depend on
+#: the flag: with two planted 100 micron outliers the median AZ error is still
+#: 2.1 microns.  So the threshold is chosen purely to stop the tool accusing
+#: innocent rows -- 4.5 halves the false accusations at no real cost in detection,
+#: because there was no reliable detection to lose.  Sets that are genuinely bad
+#: are caught by the consistency and cross-validation checks instead.
+OUTLIER_FLAG_SIGMA = 4.5
 
 #: Absolute residual, mm, below which a row is never flagged no matter how
 #: significant it looks statistically.
@@ -307,6 +386,18 @@ OUTLIER_FLAG_SIGMA = 3.5
 #: be said to disagree by.
 OUTLIER_FLOOR_MM = 2 * SIGMA_FLOOR
 
+#: Absolute residual, mm, at which a row is named regardless of the statistics.
+#:
+#: The companion to OUTLIER_FLAG_SIGMA, and the reason raising that threshold costs
+#: nothing.  A standardised residual is measured against a scale estimated from the
+#: same rows, so a genuinely gross error -- a decimal point in the wrong place, a
+#: reading typed into the wrong column -- inflates the yardstick along with itself
+#: and can slip under any sigma threshold.  Fifty microns is far outside anything a
+#: dial indicator and a competent setup produce on this procedure, so a residual
+#: that large is a mistake in the data rather than scatter in the process, and it is
+#: named on its size alone.
+OUTLIER_GROSS_MM = 0.050
+
 #: An outlier is a MINORITY disagreeing with a majority.  If half the rows or
 #: more exceed the threshold there is no majority left, so the honest conclusion
 #: is "these rounds disagree with each other" -- a problem with the data set as a
@@ -320,7 +411,46 @@ MAX_IRLS_ITERATIONS = 25
 
 #: Normal matrix condition number above which the parameters are effectively
 #: unobservable from the supplied test cases.
+#:
+#: Retained for the locked-axis paths, where eliminating an axis can genuinely
+#: shrink the system.  It is NOT an observability safeguard for the ordinary fit:
+#: the design there is identity-diagonal, so the condition number is 1.0 for every
+#: data set ever supplied -- including five copies of one round.  The check that
+#: does real work is the leverage test below; see CONVENTION_LEVERAGE_MIN.
 CONDITION_LIMIT = 1e8
+
+#: Ratio of loaded-value spread to measurement noise at which a reversed station
+#: order stops being invisible.
+#:
+#: This exists because of a reproduced failure with no residual signature at all.
+#: The four stations are indicated in an order the tool cannot see.  If A2 and B1
+#: are read in reverse -- the operator working round the table the other way --
+#: the answer comes back wrong by exactly 2 x (loaded - truth) and EVERY check
+#: still passes.  Measured: truth AZ 407.5180, loaded 407.6680, reversed order
+#: returns AZ 407.8180 with a standard error of 0.26 microns and a grade of
+#: "trustworthy, 6 of 6".  The error scales with how far off the machine already
+#: was, and it is presented as exact.  Nothing detects it because every statistic
+#: is computed on residuals about a fitted constant, and a whole-set reorientation
+#: fits a constant perfectly.
+#:
+#: What breaks the symmetry is VARIATION in the loaded master data.  A reversed
+#: set can only fit one constant while the loaded values stand still; once they
+#: move, the reversal has to contradict itself.  Measured rmse of a reversed
+#: six-round set: identical loaded values 0.6 microns (invisible), 50 microns of
+#: spread 38.7, 300 microns of spread 223.4.  Detection rate over 40 seeds:
+#:
+#:     spread      noise 5um    noise 25um
+#:     identical      45%          47%      <- chance; the tool is blind
+#:     20 um          92%          57%
+#:     50 um         100%          65%
+#:     100 um        100%          90%
+#:     300 um        100%         100%
+#:
+#: The threshold is set at 4, i.e. the loaded values must range over at least four
+#: times the measurement noise.  At 5 microns of noise that is the 20 micron row,
+#: where detection is already 92% against 45% at chance.  Below it the tool cannot
+#: honestly claim to have checked the setup, and says so instead of implying it.
+CONVENTION_LEVERAGE_MIN = 4.0
 
 #: Default allowance on a locked reference tool reading, mm.
 #:
@@ -721,6 +851,126 @@ def _reference_master(trials: Sequence[Trial]) -> Dict[str, float]:
     return {name: 0.0 for name in PARAMETERS}
 
 
+def _convention_leverage(
+    usable: Sequence[Tuple[int, Any, Any, Dict[str, float]]],
+    reading_sigma: float,
+) -> Dict[str, Any]:
+    """Whether THIS data set could catch a reversed station order.
+
+    See CONVENTION_LEVERAGE_MIN for the failure and the measurements.  Leverage is
+    the range of the loaded values on an axis divided by that axis's observation
+    noise: the amount the fit is asked to track, in units of what it cannot see
+    past.  Range rather than a standard deviation because two well-separated
+    values give a real cross-check, and a standard deviation over five rounds is
+    itself too noisy to threshold on.
+    """
+    per_axis: Dict[str, float] = {}
+    detectable: Dict[str, bool] = {}
+    for name in PARAMETERS:
+        loaded_values = [loaded[name] for _, _, _, loaded in usable]
+        spread = max(loaded_values) - min(loaded_values) if loaded_values else 0.0
+        mode_sigma = max(
+            reading_sigma * MODE_NOISE_GAIN[MODES[name]], SIGMA_FLOOR
+        )
+        ratio = spread / mode_sigma
+        per_axis[name] = ratio
+        detectable[name] = ratio >= CONVENTION_LEVERAGE_MIN
+
+    # The setup is either indicated correctly or it is not; a single reversal
+    # corrupts the whole set.  So the set is self-verifying when ANY axis carries
+    # enough leverage to expose it, and the headline ratio is the best available.
+    best = max(per_axis.values()) if per_axis else 0.0
+    self_verifying = any(detectable.values())
+
+    if self_verifying:
+        note = (
+            "The loaded master data varies enough between rounds that a reversed "
+            "station order could not fit the data quietly -- this set cross-checks "
+            "its own setup."
+        )
+    else:
+        note = (
+            "Every round carries the same loaded master data, so the fit cannot "
+            "tell a correct setup from one indicated in reverse: that mistake "
+            "would return an answer roughly twice the current offset out and still "
+            "look perfect.  Probe a few rounds at genuinely different loaded "
+            "values -- shifting the loaded AZ by about 50 microns between rounds "
+            "is enough -- and the tool can check it for you."
+        )
+
+    return {
+        "self_verifying": self_verifying,
+        "leverage_ratio": best,
+        "leverage_by_axis": per_axis,
+        "detectable": detectable,
+        "note": note,
+    }
+
+
+def _duplicate_groups(
+    usable: Sequence[Tuple[int, Any, Any, Dict[str, float]]]
+) -> List[List[int]]:
+    """Groups of rounds that are the same measurement typed more than once.
+
+    Copying a row is not probing again.  Two rounds that agree to the indicator
+    resolution on every reading AND on the loaded master data carry one round's
+    worth of information between them, so they must not be counted twice when the
+    interval is formed.  Comparison is at SIGMA_FLOOR (1 micron) rather than exact
+    equality: a genuine re-probe never reproduces itself to the last bit, and an
+    operator re-keying a row is the case this catches.
+    """
+    signatures: Dict[Tuple[int, ...], List[int]] = {}
+    for position, trial, _, loaded in usable:
+        readings = trial.readings
+        key = tuple(
+            int(round(value / SIGMA_FLOOR))
+            for value in (
+                readings.A1,
+                readings.A2,
+                readings.B1,
+                readings.B2,
+                loaded["TZ"],
+                loaded["AY"],
+                loaded["AZ"],
+            )
+        )
+        signatures.setdefault(key, []).append(position)
+    return [group for group in signatures.values() if len(group) > 1]
+
+
+def _effective_dof(round_count: int, distinct_rounds: int, free_count: int) -> int:
+    """Degrees of freedom behind the reported interval, not behind the fit.
+
+    The fit legitimately has 3N - p rows minus parameters.  The SCALE those rows
+    are judged against comes from the pooled drift, one number per DISTINCT round,
+    so that is what the t quantile must be drawn on (GUM sec. G.4).  Duplicated
+    rounds are excluded rather than deleted from the fit: the operator's data is
+    left intact and reported back, it simply stops buying confidence it does not
+    contain.
+
+    One further degree of freedom is spent because the pooled scale is estimated
+    from the same rounds being judged.  Not three: the three axes share a single
+    pooled scale rather than each consuming their own.  This was settled by
+    measurement, not taste -- CLEAN coverage over 200 trials at seed 42, nominal
+    95%:
+
+        effective dof   N=5 s=15um       N=8 s=15um       N=12 s=5um
+        N               92.0/91.0/88.5   89.5/85.0/88.5   90.5/87.0/88.5
+        N - 1           93.5/91.5/91.5   90.0/85.5/89.5   90.5/87.5/89.5
+        N - 3           99.0/98.5/98.5   92.5/91.0/93.0   92.0/87.5/90.5
+
+    N - 3 overshoots badly at five rounds (99% where 95% was asked for, i.e. the
+    interval is now too wide to be useful), N is a little tight, N - 1 sits closest
+    across all three sizes.  A residual 5-10 point shortfall remains at the larger
+    sizes and is NOT papered over with another multiplier: it comes from the
+    1 micron reading quantisation and the pooled-sigma floor, both of which make
+    the scale estimate slightly optimistic.  The Birge-inflated external interval
+    is the figure to decide on when that matters.
+    """
+    del round_count, free_count  # only the distinct rounds inform the scale
+    return max(0, distinct_rounds * NOISE_ESTIMATES_PER_ROUND - 1)
+
+
 @dataclass
 class _Fit:
     """One solve, free or constrained.  Internal: everything is in fit order."""
@@ -855,7 +1105,28 @@ def _fit_modes(
         base_weights[index] * huber[index] * residuals[index] ** 2
         for index in free_rows
     )
-    variance_scale = (weighted_ssr_free / dof) if dof > 0 else 0.0
+    # Huber down-weighting deflates the SSR: a row held at weight w contributes
+    # only w of its squared residual, so the sum is smaller than the number of
+    # rows it is about to be divided by.  The correction is the REALISED mean
+    # weight on this data set -- the fraction of an ordinary sum of squares that
+    # actually survived down-weighting -- so it is exactly 1.0 when nothing was
+    # down-weighted and grows only as rows are genuinely pulled in.
+    #
+    # A fixed factor was tried first and rejected.  The textbook constant for
+    # k = 1.345 under Gaussian noise inflates every standard error by 18% even on
+    # clean data where every weight is 1.0, which is not a correction but a
+    # blanket widening.  Its apparent success was a coincidence: sqrt(1.3859) =
+    # 1.177, and the t ratio between 5 and 12 degrees of freedom is 2.571/2.179 =
+    # 1.180.  It was standing in for the effective-dof error, which is fixed
+    # properly at NOISE_ESTIMATES_PER_ROUND.
+    huber_scale_correction = 1.0
+    if free_rows:
+        realised = sum(huber[index] for index in free_rows) / len(free_rows)
+        if realised > 0.0:
+            huber_scale_correction = 1.0 / realised
+    variance_scale = (
+        (weighted_ssr_free / dof) * huber_scale_correction if dof > 0 else 0.0
+    )
 
     # Every row, at the plain inverse-variance weight: the comparable number
     # across a free and a constrained fit.
@@ -981,7 +1252,9 @@ def estimate_master_data(
             row[index] = 1.0
             rows.append(row)
             targets.append(loaded[name] - mode_values[MODES[name]])
-            sigmas.append(modes.sigma)
+            # Scale the reading sigma by the mode-specific noise gain, floored.
+            mode_sigma = max(modes.sigma * MODE_NOISE_GAIN[MODES[name]], SIGMA_FLOOR)
+            sigmas.append(mode_sigma)
             labels.append((position, name))
 
     n_obs = len(rows)
@@ -1014,7 +1287,42 @@ def estimate_master_data(
     rmse = math.sqrt(sum(r * r for r in residuals) / n_obs) if n_obs else 0.0
     max_abs_residual = max((abs(r) for r in residuals), default=0.0)
 
-    t_crit = _t_critical(dof)
+    # Duplicated rounds are reported, not removed: the operator keeps their table,
+    # they just stop buying degrees of freedom the data does not contain.
+    duplicates = _duplicate_groups(usable)
+    duplicate_rows = sum(len(group) - 1 for group in duplicates)
+    distinct_rounds = len(usable) - duplicate_rows
+    for group in duplicates:
+        listed = ", ".join(str(position) for position in group)
+        notes.append(
+            f"Test cases {listed} are the same readings and the same loaded "
+            f"values to within a micron, so they count as one round: repeating a "
+            f"row does not measure the geometry again."
+        )
+
+    # The interval is formed on the dof behind the SCALE, not behind the fit.
+    effective_dof = _effective_dof(len(usable), distinct_rounds, len(fit.free_names))
+
+    # With no spare information the honest t value is infinite, but an infinite
+    # interval is not a usable answer: it serialises as `Infinity`, which is not
+    # valid JSON, so the browser gets a parse error instead of a warning.  One
+    # degree of freedom is used instead -- t = 12.706, an interval wide enough to
+    # be obviously useless -- and the verdict's "enough spare data" check fails, so
+    # the operator is told why rather than shown a broken page.
+    t_crit = _t_critical(max(effective_dof, 1))
+
+    # No interval may be narrower than the instrument can resolve.  A zero-residual
+    # set (identical or duplicated rounds) drives variance_scale to zero, and the
+    # tool would otherwise print +/-0.000 on an answer that can be 300 microns
+    # wrong.  The floor is the reading resolution carried through the axis's mode
+    # gain and averaged over the distinct rounds -- the best a perfect fit of this
+    # many rounds could honestly claim.
+    floor_divisor = math.sqrt(max(distinct_rounds, 1))
+    standard_error_floor = {
+        name: max(SIGMA_FLOOR * MODE_NOISE_GAIN[MODES[name]] / floor_divisor, 0.0)
+        for name in PARAMETERS
+    }
+    floored_axes: List[str] = []
 
     master: Dict[str, float] = {}
     standard_error: Dict[str, float] = {}
@@ -1026,6 +1334,9 @@ def estimate_master_data(
     for name in PARAMETERS:
         value = fit.values[name]
         err = fit.standard_error[name]
+        if name not in locked_values and err < standard_error_floor[name]:
+            err = standard_error_floor[name]
+            floored_axes.append(name)
         master[name] = value
         standard_error[name] = err
         if name in locked_values:
@@ -1065,6 +1376,7 @@ def estimate_master_data(
         return (scaled_residuals[index] - centre) / scale
 
     worst_by_position: Dict[int, float] = {}
+    worst_absolute_by_position: Dict[int, float] = {}
     case_details: Dict[int, Dict[str, Any]] = {}
 
     for position, trial, modes, loaded in usable:
@@ -1082,6 +1394,7 @@ def estimate_master_data(
             index for index in case_rows if labels[index][1] not in locked_values
         ]
         worst_absolute = max((abs(residuals[i]) for i in judged), default=0.0)
+        worst_absolute_by_position[position] = worst_absolute
         worst_by_position[position] = (
             max((abs(standardise(i)) for i in judged), default=0.0)
             if worst_absolute > OUTLIER_FLOOR_MM
@@ -1106,10 +1419,14 @@ def estimate_master_data(
     inconsistent = False
 
     if len(usable) >= MIN_CASES_FOR_OUTLIER_FLAG:
+        # Either test names a row: the statistical one for rows that stand out
+        # from their neighbours, the absolute one for rows too far out to be
+        # measurement at all.  See OUTLIER_GROSS_MM for why the second is needed.
         exceeding = [
             position
             for position, worst in worst_by_position.items()
             if worst > OUTLIER_FLAG_SIGMA
+            or worst_absolute_by_position.get(position, 0.0) > OUTLIER_GROSS_MM
         ]
         allowance = int((len(usable) * MAX_OUTLIER_FRACTION) - 1e-9)
         if len(exceeding) > allowance:
@@ -1194,7 +1511,12 @@ def estimate_master_data(
         if name not in locked_values
     )
     consistency = _consistency(
-        weighted_ssr_free, dof, standard_error, master, locked_values
+        weighted_ssr_free,
+        dof,
+        standard_error,
+        master,
+        locked_values,
+        max_abs_residual,
     )
     components = _variance_components(
         usable, labels, residuals, repeatability, len(fit.free_names)
@@ -1202,21 +1524,19 @@ def estimate_master_data(
     cross_validation = _cross_validate(
         usable, labels, targets, sigmas, locked_values, master
     )
-    # Residual scatter in millimetres, over the rows the free parameters were
-    # actually fitted from.  This is the process noise a verification round will
-    # see, so it -- not the weighted variance scale -- sets the prediction band.
-    free_residuals = [
-        residuals[index]
-        for index, (_, name) in enumerate(labels)
-        if name not in locked_values
-    ]
-    residual_sigma_mm = (
-        math.sqrt(sum(r * r for r in free_residuals) / dof)
-        if dof > 0 and free_residuals
-        else 0.0
-    )
+    # The prediction interval needs the READING sigma (pooled repeatability), not
+    # the residual scatter, because each mode scales it differently and the
+    # interval formula applies the per-mode gain inside _prediction_interval.
+    # Same effective dof as the confidence interval: both rest on the same pooled
+    # scale, and drawing them on different t values would let the prediction
+    # interval come out NARROWER than the confidence interval it contains.
     prediction = _prediction_interval(
-        master, standard_error, residual_sigma_mm, dof, len(usable), locked_values
+        master,
+        standard_error,
+        repeatability,
+        effective_dof,
+        len(usable),
+        locked_values,
     )
 
     if consistency["inflated"]:
@@ -1259,6 +1579,23 @@ def estimate_master_data(
             f"Held exactly: {held}. Fitted: {free_list}. A locked axis is removed "
             f"from the fit, so it cannot absorb error from the others and the "
             f"remaining axes each gain a degree of freedom.",
+        )
+
+    convention = _convention_leverage(usable, repeatability)
+    if not convention["self_verifying"]:
+        notes.append(
+            "The loaded master data is the same in every round, so this fit cannot "
+            "verify that the stations were indicated in the expected order. A "
+            "reversed setup returns an answer about twice the current offset out "
+            "with every check still passing. Vary the loaded values between rounds "
+            "to make that mistake visible."
+        )
+    if floored_axes:
+        listed = ", ".join(floored_axes)
+        notes.append(
+            f"The scatter in {listed} came out smaller than the indicator can "
+            f"resolve, so the uncertainty shown is the instrument's limit rather "
+            f"than a measured spread. It is a floor, not a guarantee."
         )
 
     diagnostics = _chart_diagnostics(
@@ -1311,11 +1648,27 @@ def estimate_master_data(
                 outliers,
                 inconsistent,
                 dof,
+                convention,
+                effective_dof,
             ),
             "consistency": consistency,
             "variance_components": components,
             "cross_validation": cross_validation,
             "prediction": prediction,
+            "convention": convention,
+            "uncertainty_floor": {
+                "floored": bool(floored_axes),
+                "floor_um": min(
+                    standard_error_floor[name] for name in PARAMETERS
+                ) * 1000.0,
+                "axes": floored_axes,
+            },
+            "effective_dof": {
+                "fit": dof,
+                "interval": effective_dof,
+                "distinct_rounds": distinct_rounds,
+                "duplicate_groups": duplicates,
+            },
         },
         standard_error_external=consistency["standard_error_external"],
         interval95_external=consistency["interval95_external"],
@@ -1596,6 +1949,7 @@ def _consistency(
     standard_error: Dict[str, float],
     master: Dict[str, float],
     locked_values: Dict[str, float],
+    max_abs_residual: float = 0.0,
 ) -> Dict[str, Any]:
     """Reduced chi-square, the Birge ratio, and the externally consistent error.
 
@@ -1611,6 +1965,24 @@ def _consistency(
     reduced = (weighted_ssr / dof) if dof > 0 else None
     birge = math.sqrt(reduced) if reduced is not None and reduced > 0 else None
 
+    # A LOW reduced chi-square is not good news here, and treating it as "merely
+    # conservative" was hiding real defects.  The sigmas are not independent of the
+    # data: each round's sigma comes from its own drift, and the whole set's floor
+    # comes from the pooled drift, so a round with a badly mis-keyed reading
+    # inflates the denominator faster than it inflates the numerator.  Measured
+    # over 200 sets of eight rounds at 15 microns of noise, median chi2/dof:
+    #
+    #     clean                     1.33
+    #     one 100 um outlier        0.59
+    #     two 100 um outliers       0.41
+    #     poor repeatability        0.28
+    #     drifting truth            3.80
+    #
+    # The statistic runs BACKWARDS across the outlier scenarios: the worse the
+    # data, the better it scored.  That is why 74.5% of two-outlier sets used to be
+    # graded trustworthy.  So a value well below one now fails the check rather
+    # than passing it with a compliment.
+
     low, high = CHI2_ACCEPTABLE
     if reduced is None:
         consistent = True
@@ -1621,11 +1993,22 @@ def _consistency(
             f"the rounds scatter {birge:.1f} times more than their own "
             f"repeatability explains"
         )
+    elif reduced < low and max_abs_residual > OUTLIER_FLOOR_MM:
+        consistent = False
+        reading = (
+            f"the fit is {1.0/max(reduced, 1e-9):.1f} times tighter than the "
+            f"readings' own repeatability allows, which usually means one round "
+            f"is far enough out to have inflated the repeatability figure itself"
+        )
     elif reduced < low:
+        # Statistical significance is not physical significance.  Every round is
+        # fitted to within the indicator's own resolution, so there is no scatter
+        # left to explain and nothing to accuse: this is an exact fit on a very
+        # repeatable setup, not a sigma inflated by a bad round.
         consistent = True
         reading = (
-            "the fit is tighter than the assumed scatter, so the error bars are "
-            "conservative"
+            "every round is reproduced to within the indicator's resolution, so "
+            "the error bars are limited by the instrument rather than the scatter"
         )
     else:
         consistent = True
@@ -1637,7 +2020,10 @@ def _consistency(
 
     external: Dict[str, float] = {}
     interval_external: Dict[str, List[float]] = {}
-    t_crit = _t_critical(dof)
+    # Floored at one dof for the same reason as the internal interval: an infinite
+    # half-width cannot be serialised as JSON, and a very wide interval plus a
+    # failed check tells the operator more than a broken response does.
+    t_crit = _t_critical(max(dof, 1))
     for name in PARAMETERS:
         err = standard_error[name] * inflation
         external[name] = err
@@ -1868,11 +2254,18 @@ def _cross_validate(
     # and the ratio of the observed RMS miss to that is a number with an obvious
     # meaning: 1 means the rounds predict each other as well as the instrument
     # allows, 5 means they do not agree at all.
+    #
+    # Each parameter's mode has a different noise gain (common and symmetry get
+    # s/2, differential gets s/sqrt(2)), so the expected variance is the average
+    # of the three modes' variances, scaled by the LOO inflation factor.
     rms_error = math.sqrt(press / squared_error_count) if squared_error_count else 0.0
-    expected = (
-        pooled_sigma([modes.drift for _, _, modes, _ in usable])
-        * math.sqrt(1.0 + 1.0 / max(count - 1, 1))
-    )
+    reading_sigma = pooled_sigma([modes.drift for _, _, modes, _ in usable])
+    # Average variance across the three modes (TZ, AY, AZ).
+    avg_mode_variance = sum(
+        (reading_sigma * MODE_NOISE_GAIN[MODES[name]]) ** 2
+        for name in PARAMETERS
+    ) / len(PARAMETERS)
+    expected = math.sqrt(avg_mode_variance * (1.0 + 1.0 / max(count - 1, 1)))
     ratio = (rms_error / expected) if expected > 0 else None
 
     if ratio is None:
@@ -1911,7 +2304,7 @@ def _cross_validate(
 def _prediction_interval(
     master: Dict[str, float],
     standard_error: Dict[str, float],
-    residual_sigma: float,
+    reading_sigma: float,
     dof: int,
     count: int,
     locked_values: Dict[str, float],
@@ -1925,17 +2318,13 @@ def _prediction_interval(
 
         half width = t * sqrt(s^2 + SE^2)
 
-    where s is the residual scatter IN MILLIMETRES.  Passing the weighted variance
-    scale here instead was a real bug: that quantity is dimensionless (residuals
-    divided by their sigmas), so on real data it produced a +/-7 mm prediction
-    band for a process repeating to 27 microns -- an absurdity wide enough to be
-    useless but not obviously wrong at a glance.
-
-    The prediction interval is always the wider of the two, and it is the one to
-    judge a verification round against.
+    where s is the mode-specific measurement noise (reading sigma scaled by the
+    mode's noise gain).  Each mode has a different gain: common and symmetry are
+    s/2, differential is s/sqrt(2).  Passing the reading sigma here and scaling it
+    per-mode ensures each parameter's interval reflects the noise in its mode.
     """
-    t_crit = _t_critical(dof)
-    residual_sigma = max(float(residual_sigma), 0.0)
+    t_crit = _t_critical(max(dof, 1))
+    reading_sigma = max(float(reading_sigma), 0.0)
 
     intervals: Dict[str, List[float]] = {}
     half_widths: Dict[str, float] = {}
@@ -1944,8 +2333,9 @@ def _prediction_interval(
             intervals[name] = [master[name], master[name]]
             half_widths[name] = 0.0
             continue
+        mode_sigma = reading_sigma * MODE_NOISE_GAIN[MODES[name]]
         spread = math.sqrt(
-            residual_sigma * residual_sigma + standard_error[name] ** 2
+            mode_sigma * mode_sigma + standard_error[name] ** 2
         )
         half = t_crit * spread if math.isfinite(t_crit) else float("inf")
         half_widths[name] = half
@@ -1958,7 +2348,7 @@ def _prediction_interval(
     return {
         "interval": intervals,
         "half_width": half_widths,
-        "residual_sigma": residual_sigma,
+        "reading_sigma": reading_sigma,
         "test_cases": count,
         "reading": (
             "the range the next round should land in if nothing about the setup "
@@ -2116,6 +2506,8 @@ def _verdict(
     outliers: Sequence[int],
     inconsistent: bool,
     dof: int,
+    convention: Dict[str, Any],
+    effective_dof: int,
 ) -> Dict[str, Any]:
     """One plain-language answer to "can I trust this?", with the reasons.
 
@@ -2171,6 +2563,17 @@ def _verdict(
             ),
         },
         {
+            # A failure, not a warning.  This is the one state in which a
+            # 300-micron error is reported as exact, so it must pull the grade
+            # down like any other red check.  See CONVENTION_LEVERAGE_MIN.
+            "name": "Convention self-checkable",
+            "pass": bool(convention["self_verifying"]),
+            "detail": convention["note"],
+            "statistic": (
+                f"loaded spread = {convention['leverage_ratio']:.1f}x noise"
+            ),
+        },
+        {
             "name": "No round contradicts the rest",
             "pass": not inconsistent and not outliers,
             "detail": (
@@ -2187,14 +2590,22 @@ def _verdict(
             ),
         },
         {
+            # Judged on the EFFECTIVE dof, not the fit's row count.  Each round
+            # contributes three rows but only one reading of its own noise, and
+            # duplicated rounds contribute none, so the fit's 3N - 3 overstates
+            # what is available to estimate an interval from.
             "name": "Enough spare data to judge the fit",
-            "pass": dof > 0,
+            "pass": effective_dof > 0,
             "detail": (
                 "the fit has redundancy to estimate uncertainty from"
-                if dof > 0
-                else "no spare information, so the intervals are not meaningful"
+                if effective_dof > 0
+                else "no independent spare information, so the intervals are not "
+                "meaningful: take more rounds that differ from each other"
             ),
-            "statistic": f"{dof} degrees of freedom",
+            "statistic": (
+                f"{effective_dof} effective degrees of freedom "
+                f"({dof} fitted rows)"
+            ),
         },
     ]
 

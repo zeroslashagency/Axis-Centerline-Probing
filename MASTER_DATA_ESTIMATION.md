@@ -238,18 +238,59 @@ it. No charting library is loaded; there is a browser check asserting that.
 ## Can this answer be trusted
 
 A number with an error bar is still just a number if nothing checked whether the
-error bar is believable. Six checks run on every fit, each answering one question
+error bar is believable. Seven checks run on every fit, each answering one question
 in the operator's own terms, and the panel leads with the verdict rather than the
 value: **trustworthy**, **provisional**, or **not trustworthy**.
 
 | Check | Question | Statistic | Fails when |
 | --- | --- | --- | --- |
-| Enough rounds | Is there spare information to judge a round by? | degrees of freedom | fewer than 5 rounds |
-| Observable | Do these rounds constrain all three axes? | normal-matrix conditioning | a parameter is undetermined |
-| Scatter matches repeatability | Do the rounds disagree by more than the indicator's own noise? | reduced &chi;&sup2; and the Birge ratio | &chi;&sup2;/&nu; outside 0.4&ndash;1.8 |
-| Set is consistent | Is any round arguing with the rest? | robust flags, `inconsistent` | a round is named or the set is incoherent |
-| Reproducibility | Does the answer move between rounds more than within one? | one-way F test | reproducibility &gt; 2&times; repeatability |
-| Predicts a held-out round | Drop a round: does the fit still predict it? | leave-one-out miss / noise | miss &gt; 3&times; what noise explains |
+| Enough spare data to judge the fit | Is there independent spare information? | effective degrees of freedom | no distinct spare rounds |
+| Convention self-checkable | Could this set catch a reversed station order? | loaded spread / measurement noise | spread below 4&times; noise |
+| Scatter matches repeatability | Do the rounds disagree by more than the indicator's own noise? | reduced &chi;&sup2; and the Birge ratio | &chi;&sup2;/&nu; outside 0.6&ndash;5.0 |
+| No round contradicts the rest | Is any round arguing with the rest? | robust flags, `inconsistent` | a round is named or the set is incoherent |
+| Rounds agree with each other | Does the answer move between rounds more than within one? | one-way F test | reproducibility &gt; 2&times; repeatability |
+| Answer survives dropping a round | Drop a round: does the fit still predict it? | leave-one-out miss / noise | miss &gt; 3&times; what noise explains |
+| Tool geometry held still | Is tool error leaking into TZ? | correlation of R with the common mode | \|r\| &gt; 0.7 or R out of tolerance |
+
+An earlier version of this table promised an "Observable" check backed by
+normal-matrix conditioning. That check could never fire: the design matrix is
+identity-diagonal, so the condition number is 1.0 for every data set that has ever
+been submitted, including five copies of one round. It has been replaced by the
+convention check below, which is measured rather than nominal.
+
+**Convention self-checkable.** The four stations are indicated in an order the tool
+cannot see. If `A2` and `B1` are read in reverse, the answer comes back wrong by
+exactly twice the machine's current offset &mdash; measured: `AZ 407.8180` where the
+truth was `407.5180` &mdash; with a standard error of 0.26&nbsp;&micro;m and a grade
+of trustworthy. Nothing detects it, because every statistic is computed on residuals
+about a fitted constant and a whole-set reorientation fits a constant perfectly.
+
+What breaks the symmetry is variation in the loaded master data: a reversed set can
+only fit one constant while the loaded values stand still. Measured detection rate
+of a reversed six-round set over 40 seeds:
+
+| Loaded spread | 5 &micro;m noise | 25 &micro;m noise |
+| --- | --- | --- |
+| identical | 45% | 47% |
+| 20 &micro;m | 92% | 57% |
+| 50 &micro;m | 100% | 65% |
+| 300 &micro;m | 100% | 100% |
+
+So the tool now reports whether *this* set is capable of catching the mistake, and
+fails the check when it is not, rather than implying a verification it never did.
+
+**Effective degrees of freedom.** Each round contributes three observation rows but
+only one reading of its own noise (the drift `B2 - A1`), so the fit's `3N - 3`
+overstates what the interval rests on. Intervals are drawn on the distinct-round
+count instead (GUM &sect;G.4). Rounds that duplicate each other to within a micron
+are reported and excluded from that count: copying a row is not measuring again.
+Correcting this moved measured 95% interval coverage from 76&ndash;79% to
+89&ndash;92%.
+
+**Uncertainty floor.** A set with zero residuals used to report a standard error of
+exactly zero, printing a possibly-300&nbsp;&micro;m-wrong answer as exact. No
+reported error bar may now fall below what the indicator can resolve, and the axes
+carrying a floor rather than a measured spread are named in the response.
 
 **Reduced &chi;&sup2; and the Birge ratio.** `chi2/nu` compares how much the rounds
 scatter against how much the readings *said* they would scatter. Near 1 the two
@@ -340,7 +381,21 @@ constraint F test, Blom (1958) for the normal plotting positions, the GUM
 (JCGM 100:2008 &sect;4.2) for pooled variance and combined uncertainty, ISO 5725-2
 (&sect;6.4 pooling, &sect;7 repeatability against reproducibility), Birge (1932) for
 the consistency ratio and its use of externally consistent uncertainty, and Allen
-(1974) for PRESS / leave-one-out prediction error.
+(1974) for PRESS / leave-one-out prediction error, and GUM &sect;G.4 for effective
+degrees of freedom.
+
+Eighteen retrieved sources, with DOIs and an explicit list of the questions the
+literature does *not* settle, are recorded in `docs/research/literature-evidence.md`.
+Two findings there bear directly on the code: no published standard fixes a sign or
+station-order convention for dial-indicator rotary centerline work (which is why the
+convention check measures whether *this* data set can self-verify instead of assuming
+a convention), and the consistency correction for Huber M-estimation is roughly
+1.0&ndash;1.1 under normality &mdash; not the 1.386 that a fixed-factor implementation
+briefly applied here.
+
+The thresholds themselves are tuned against measured error rates from the Monte Carlo
+harness in `tests/simulation/`, not chosen by eye; each constant in `estimator.py`
+carries the measurement table that set it.
 
 Per ASME B5.54, conformance limits "shall be the subject of contractual
 agreement", which is why every threshold in `metrics.Thresholds` is configurable

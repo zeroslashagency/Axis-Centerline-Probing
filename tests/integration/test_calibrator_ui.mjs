@@ -567,9 +567,14 @@ async function main() {
     check('the verdict is one of the three grades',
         ['trustworthy', 'provisional', 'not trustworthy'].includes(validation.verdict.grade),
         validation.verdict.grade);
-    check('six named checks are reported',
-        (validation.verdict.checks || []).length === 6,
+    // Seven since the station-order convention check was added: a set whose
+    // loaded values never move cannot tell a reversed setup from a correct one.
+    check('seven named checks are reported',
+        (validation.verdict.checks || []).length === 7,
         String((validation.verdict.checks || []).length));
+    check('the convention check is among them',
+        (validation.verdict.checks || []).some(
+            (c) => c.name === 'Convention self-checkable'));
     check('every check carries the statistic behind it',
         validation.verdict.checks.every((c) => c.name && c.statistic && typeof c.pass === 'boolean'));
     check('a failing check cannot leave the grade trustworthy',
@@ -615,6 +620,218 @@ async function main() {
     check('predicted-vs-measured chart drawn', validationCharts.includes('id="chart-predicted"'));
     check('validation charts are inline SVG', /<svg/.test(validationCharts));
     check('no NaN in the validation charts', !/NaN/.test(validationCharts));
+
+    section('Risk 1 — convention card: absent field degrades gracefully');
+    // When the server has not yet shipped validation.convention the card must
+    // render nothing and the page must never throw or show an empty husk.
+    {
+        const { conventionCard } = await import(join(UI_DIR, 'js', 'validation.js'));
+
+        // Completely absent field
+        const html0 = conventionCard({ master: {}, standard_error: {}, interval95: {} });
+        check('absent convention field → empty string', html0 === '');
+
+        // estimate is null
+        const html1 = conventionCard(null);
+        check('null estimate → empty string', html1 === '');
+
+        // validation present but convention absent
+        const html2 = conventionCard({ validation: { verdict: { checks: [] } } });
+        check('convention key missing → empty string', html2 === '');
+
+        // convention present but inner fields absent — must not throw
+        let html3 = '';
+        try {
+            html3 = conventionCard({ validation: { convention: {} } });
+        } catch (e) {
+            html3 = `THREW: ${e.message}`;
+        }
+        check('convention present with no inner fields does not throw', !html3.startsWith('THREW'), html3.slice(0, 120));
+        check('partial convention still renders a card element', html3.includes('convention-card'));
+    }
+
+    section('Risk 1 — convention card: self_verifying=false shows a warning');
+    {
+        const { conventionCard } = await import(join(UI_DIR, 'js', 'validation.js'));
+
+        const warnHtml = conventionCard({
+            validation: {
+                convention: {
+                    self_verifying: false,
+                    leverage_ratio: 0.4,
+                    leverage_by_axis: { TZ: 0.3, AY: 0.4, AZ: 0.5 },
+                    detectable: { TZ: false, AY: false, AZ: false },
+                    note: 'All rounds share the same loaded AZ.',
+                },
+            },
+        });
+        check('warning card rendered', warnHtml.includes('convention-card'));
+        check('warning badge present', /cannot self-verify/.test(warnHtml));
+        check('warning text explains the 2x error risk',
+            /twice the current offset/.test(warnHtml));
+        check('warning text names the fix (change loaded value)',
+            /50/.test(warnHtml));
+        check('warning uses role=alert, not colour alone',
+            /role="alert"/.test(warnHtml));
+        check('warning has aria-label', /aria-label=/.test(warnHtml));
+        check('all three axes shown as not detectable',
+            (warnHtml.match(/not detectable/g) || []).length === 3);
+        check('no NaN in warning markup', !/NaN/.test(warnHtml));
+    }
+
+    section('Risk 1 — convention card: self_verifying=true shows calm confirmation');
+    {
+        const { conventionCard } = await import(join(UI_DIR, 'js', 'validation.js'));
+
+        const okHtml = conventionCard({
+            validation: {
+                convention: {
+                    self_verifying: true,
+                    leverage_ratio: 12.5,
+                    leverage_by_axis: { TZ: 10.1, AY: 11.2, AZ: 14.3 },
+                    detectable: { TZ: true, AY: true, AZ: true },
+                    note: 'Loaded values span 300 µm.',
+                },
+            },
+        });
+        check('confirmation card rendered', okHtml.includes('convention-card'));
+        check('self-verifying badge shown', /self-verifying/.test(okHtml));
+        check('leverage ratio displayed', /12\.5/.test(okHtml));
+        check('all three axes shown as detectable',
+            (okHtml.match(/\bdetectable\b/g) || []).length >= 3);
+        check('emerald badge used (not yellow)', /emerald/.test(okHtml));
+        check('no warning badge present', !/cannot self-verify/.test(okHtml));
+        check('no NaN in confirmation markup', !/NaN/.test(okHtml));
+    }
+
+    section('Risk 1 — convention-panel is wired in the live app');
+    {
+        // After a successful calculate the convention-panel node must have been
+        // populated.  With the current server (which may not ship the field yet)
+        // it must at minimum be an empty string — never undefined / error.
+        const convPanelHtml = app.el('convention-panel').innerHTML;
+        check('convention-panel node exists in DOM', app.el('convention-panel') !== null);
+        check('convention-panel does not contain NaN', !/NaN/.test(convPanelHtml));
+        check('convention-panel does not throw on render',
+            typeof convPanelHtml === 'string');
+    }
+
+    section('Risk 2 — uncertainty floor annotation: absent field degrades gracefully');
+    {
+        const { estimatePanel } = await import(join(UI_DIR, 'js', 'render.js'));
+
+        // No uncertainty_floor in validation at all
+        const noFloor = estimatePanel({
+            estimate: {
+                master: { TZ: 607.681, AY: 280.405, AZ: 407.518 },
+                standard_error: { TZ: 0.001, AY: 0.001, AZ: 0.001 },
+                standard_error_external: { TZ: 0.001, AY: 0.001, AZ: 0.001 },
+                interval95: { TZ: [607.67, 607.69], AY: [280.39, 280.42], AZ: [407.50, 407.54] },
+                delta: { TZ: 0, AY: 0, AZ: 0 },
+                observable: { TZ: true, AY: true, AZ: true },
+                test_cases_used: 5, observations: 15, degrees_of_freedom: 12,
+                rmse: 0.001, max_abs_residual: 0.002, outliers: [], per_case: [],
+                notes: [], method: 'least squares',
+                validation: {},
+            },
+        });
+        check('no floor field → renders normally without floor annotation',
+            !/&lt;\s*floor/.test(noFloor));
+        check('no floor field → standard error shown normally',
+            /Standard error/.test(noFloor));
+        check('no floor field → no NaN', !/NaN/.test(noFloor));
+
+        // uncertainty_floor present but floored=false
+        const notFloored = estimatePanel({
+            estimate: {
+                master: { TZ: 607.681, AY: 280.405, AZ: 407.518 },
+                standard_error: { TZ: 0.001, AY: 0.001, AZ: 0.001 },
+                standard_error_external: { TZ: 0.001, AY: 0.001, AZ: 0.001 },
+                interval95: { TZ: [607.67, 607.69], AY: [280.39, 280.42], AZ: [407.50, 407.54] },
+                delta: { TZ: 0, AY: 0, AZ: 0 },
+                observable: { TZ: true, AY: true, AZ: true },
+                test_cases_used: 5, observations: 15, degrees_of_freedom: 12,
+                rmse: 0.001, max_abs_residual: 0.002, outliers: [], per_case: [],
+                notes: [], method: 'least squares',
+                validation: { uncertainty_floor: { floored: false, floor_um: 5.0, axes: [] } },
+            },
+        });
+        check('floored=false → no floor annotation shown', !/&lt;\s*floor/.test(notFloored));
+    }
+
+    section('Risk 2 — uncertainty floor annotation: floored axes show < floor, never ±0.000');
+    {
+        const { estimatePanel } = await import(join(UI_DIR, 'js', 'render.js'));
+
+        const floored = estimatePanel({
+            estimate: {
+                master: { TZ: 607.681, AY: 280.405, AZ: 407.518 },
+                // SE of 0 — would print as ±0.0000 without the floor logic
+                standard_error: { TZ: 0.000, AY: 0.000, AZ: 0.000 },
+                standard_error_external: { TZ: 0.000, AY: 0.000, AZ: 0.000 },
+                interval95: { TZ: [607.67, 607.69], AY: [280.39, 280.42], AZ: [407.50, 407.54] },
+                delta: { TZ: 0, AY: 0, AZ: 0 },
+                observable: { TZ: true, AY: true, AZ: true },
+                test_cases_used: 5, observations: 15, degrees_of_freedom: 12,
+                rmse: 0, max_abs_residual: 0, outliers: [], per_case: [],
+                notes: [], method: 'least squares',
+                validation: {
+                    uncertainty_floor: {
+                        floored: true,
+                        floor_um: 5.0,
+                        axes: ['TZ', 'AY', 'AZ'],
+                    },
+                },
+            },
+        });
+
+        // The annotation must appear
+        check('floored axis shows < floor annotation', /&lt;\s*floor/.test(floored) || /< floor/.test(floored));
+
+        // "+/-0.0000" or "±0.0000" must NOT appear for floored axes
+        // (the exact regex catches both HTML-entity and literal forms)
+        check('floored axis never renders ±0.0000',
+            !/[±&]plusmn;0\.0000(?![1-9])/.test(floored));
+
+        // Floor value in µm should be shown
+        check('floor_um value shown', /5\.0/.test(floored) || /5&/.test(floored));
+
+        // aria-label present for screen readers
+        check('floored SE has aria-label', /aria-label=.*instrument floor/.test(floored));
+
+        check('no NaN in floored markup', !/NaN/.test(floored));
+    }
+
+    section('Risk 2 — only the listed axes get the floor annotation, others render normally');
+    {
+        const { estimatePanel } = await import(join(UI_DIR, 'js', 'render.js'));
+
+        const partialFloor = estimatePanel({
+            estimate: {
+                master: { TZ: 607.681, AY: 280.405, AZ: 407.518 },
+                standard_error: { TZ: 0.000, AY: 0.000, AZ: 0.001 },
+                standard_error_external: { TZ: 0.000, AY: 0.000, AZ: 0.001 },
+                interval95: { TZ: [607.67, 607.69], AY: [280.39, 280.42], AZ: [407.50, 407.54] },
+                delta: { TZ: 0, AY: 0, AZ: 0 },
+                observable: { TZ: true, AY: true, AZ: true },
+                test_cases_used: 5, observations: 15, degrees_of_freedom: 12,
+                rmse: 0, max_abs_residual: 0, outliers: [], per_case: [],
+                notes: [], method: 'least squares',
+                validation: {
+                    uncertainty_floor: {
+                        floored: true,
+                        floor_um: 5.0,
+                        axes: ['TZ', 'AY'],   // AZ is not floored
+                    },
+                },
+            },
+        });
+        check('partial floor: annotation appears at least once',
+            /&lt;\s*floor/.test(partialFloor) || /< floor/.test(partialFloor));
+        check('partial floor: AZ still shows its real SE (0.0010)',
+            /0\.0010/.test(partialFloor));
+        check('no NaN in partial floor markup', !/NaN/.test(partialFloor));
+    }
 
     section('A tight-looking fit on disagreeing rounds is caught');
     // The regression that started this: five real rounds, one repeating its zero

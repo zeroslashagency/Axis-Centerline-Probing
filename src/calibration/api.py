@@ -155,6 +155,48 @@ def build_blueprint(service: CalibrationService | None = None,
                         "candidate against what it actually read."
                     ),
                 },
+                "estimate_response_validation": {
+                    "verdict": (
+                        "object -- grade (trustworthy | provisional | not "
+                        "trustworthy), headline, detail, and the list of checks "
+                        "with their statistics. Seven checks: any red one pulls "
+                        "the grade down."
+                    ),
+                    "convention": (
+                        "object -- {\"self_verifying\": bool, \"leverage_ratio\": "
+                        "float, \"leverage_by_axis\": {...}, \"detectable\": "
+                        "{...}, \"note\": text}. Whether THIS set of rounds could "
+                        "detect a reversed station order. It can only do so when "
+                        "the loaded master data varies between rounds; with "
+                        "identical loaded values a reversed setup returns an "
+                        "answer wrong by twice the current offset and every other "
+                        "check still passes, so the tool says it cannot verify the "
+                        "setup rather than implying it did."
+                    ),
+                    "uncertainty_floor": (
+                        "object -- {\"floored\": bool, \"floor_um\": float, "
+                        "\"axes\": [...]}. True when a reported standard error was "
+                        "raised to the instrument's resolution because the fit "
+                        "came out tighter than the indicator can resolve. The "
+                        "listed axes carry a floor, not a measured spread, and are "
+                        "never rendered as an exact answer."
+                    ),
+                    "effective_dof": (
+                        "object -- {\"fit\": int, \"interval\": int, "
+                        "\"distinct_rounds\": int, \"duplicate_groups\": [[...]]}. "
+                        "A round supplies three observation rows but only one "
+                        "reading of its own noise, and duplicated rounds supply "
+                        "none, so intervals are drawn on the effective count "
+                        "rather than the row count."
+                    ),
+                    "consistency": "object -- reduced chi-square, Birge ratio, "
+                    "and the externally consistent (inflated) error bars",
+                    "variance_components": "object -- repeatability within a "
+                    "round against reproducibility between rounds",
+                    "cross_validation": "object -- leave-one-out prediction of "
+                    "each held-out round",
+                    "prediction": "object -- what the NEXT round should read",
+                },
             }
         )
 

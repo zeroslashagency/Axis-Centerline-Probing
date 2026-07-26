@@ -379,6 +379,15 @@ export function estimatePanel(payload) {
 
     const inflated = estimate.validation?.consistency?.inflated === true;
 
+    // Risk 2: uncertainty floor annotation.
+    // When residuals are all zero (e.g. duplicate rounds), the computed SE
+    // collapses to 0.0 and the server raises it to the instrument floor.
+    // Showing "+/-0.000" would present a 300 µm error as exact, so we replace
+    // it with a "< floor" label that matches the page typography.
+    const floorData = estimate.validation?.uncertainty_floor;
+    const flooredAxes = new Set(floorData?.floored ? (floorData.axes || []) : []);
+    const floorUm = floorData?.floor_um;
+
     const cards = order.map((name) => {
         const value = estimate.master?.[name];
         const err = estimate.standard_error?.[name];
@@ -387,6 +396,25 @@ export function estimatePanel(payload) {
         const delta = estimate.delta?.[name];
         const observable = estimate.observable?.[name] !== false;
         const finite = Number.isFinite(Number(interval[0])) && Number.isFinite(Number(interval[1]));
+
+        // Determine whether to render this axis's SE as a floor annotation.
+        const axisFloored = flooredAxes.has(name);
+
+        // A value that would print as all-zeros at 4 dp (i.e. |v| < 5e-5) and
+        // is NOT genuinely zero should also be flagged if the axis is floored.
+        const errNum = Number(err);
+        const errIsZeroDisplay = Number.isFinite(errNum) && Number(errNum.toFixed(4)) === 0;
+        const showFloor = axisFloored || errIsZeroDisplay;
+
+        // Render the SE cell: either the floor annotation or the normal number.
+        const seDisplay = showFloor
+            ? `<span class="mono text-yellow-300 text-[11px]"
+                   title="${floorUm != null ? `instrument floor: ${floorUm} µm` : 'at instrument floor'}"
+                   aria-label="uncertainty at instrument floor${floorUm != null ? ', ' + floorUm + ' µm' : ''}">
+                   &lt; floor${floorUm != null ? ` <span class="text-white/40">(${Number(floorUm).toFixed(1)}&nbsp;&micro;m)</span>` : ''}
+               </span>`
+            : `<span class="mono text-white/70">&plusmn;${fmt(err)}</span>
+               ${Number.isFinite(errNum) ? `<span class="text-white/30">(${microns(err)})</span>` : ''}`;
 
         return `
 <div class="bg-white/5 rounded-2xl p-6 border ${observable ? 'border-sky-500/25' : 'border-yellow-500/30'}">
@@ -398,8 +426,7 @@ export function estimatePanel(payload) {
     <p class="text-xs text-white/40 mb-3">${escapeHtml(labels[name])}</p>
     <div class="space-y-1 text-xs">
         <p class="text-white/50">
-            Standard error <span class="mono text-white/70">&plusmn;${fmt(err)}</span>
-            ${Number.isFinite(Number(err)) ? `<span class="text-white/30">(${microns(err)})</span>` : ''}
+            Standard error ${seDisplay}
         </p>
         ${
             // When the rounds disagree with each other, the internal error bar
