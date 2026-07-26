@@ -18,3 +18,6 @@ data/
 .DS_Store
 .idea/
 .vscode/
+
+# Monte Carlo run outputs: regenerate with tests/simulation/run_study.py
+tests/simulation/results/
