@@ -487,6 +487,99 @@ export function validationCharts(estimate) {
  * a reversed setup, or whether they need to run extra rounds at a different
  * loaded value to make the swap detectable.
  */
+/**
+ * The signs the tool read back, per axis, and whether they agree across the set.
+ *
+ * A Hurco control holds TZ and AZ negative on plenty of machines -- the shop
+ * notebook this was checked against reads TZ -607.681, AZ -407.518 -- so the
+ * point of this card is not to warn about negatives.  It is to show the operator
+ * the sign the tool actually took from each cell, because that is the one thing
+ * they cannot verify by looking at the fitted answer, and a single dropped minus
+ * turns the whole fit to noise while blaming their indicator.
+ */
+export function signCard(estimate) {
+    const signs = estimate?.validation?.signs;
+    if (!signs) return '';
+
+    const { consistent, suspect_axes, by_axis, note } = signs;
+    const suspect = new Set(suspect_axes || []);
+
+    const SIGN_LABEL = {
+        negative: '&minus; negative',
+        positive: '+ positive',
+        mixed: '&plusmn; mixed',
+        zero: 'at zero',
+    };
+
+    const tiles = ['TZ', 'AY', 'AZ'].map((name) => {
+        const axis = by_axis?.[name];
+        const sign = axis?.sign ?? null;
+        const bad = suspect.has(name);
+        const rows = axis?.rounds_to_check || [];
+
+        const frame = bad
+            ? 'bg-red-500/10 border-red-500/40'
+            : 'bg-white/[0.03] border-white/10';
+        const signColour = bad ? 'text-red-300' : 'text-white/70';
+
+        return `
+<div class="flex flex-col gap-1 rounded-xl p-3 border ${frame}">
+    <div class="flex items-center gap-1.5">
+        <span class="mono text-xs text-white/50 font-medium">${name}</span>
+        ${bad ? '<span class="text-[10px] text-red-300" role="alert">check sign</span>' : ''}
+    </div>
+    <span class="mono text-sm ${signColour} leading-tight">
+        ${sign ? SIGN_LABEL[sign] || escapeHtml(sign) : '&mdash;'}
+    </span>
+    ${
+        bad && rows.length
+            ? `<span class="text-[10px] text-red-300/70">test case ${rows.join(', ')}</span>`
+            : ''
+    }
+</div>`;
+    }).join('');
+
+    if (consistent) {
+        return `
+<div class="space-y-4" id="sign-card">
+    <div class="flex items-baseline gap-3 flex-wrap">
+        <span class="field-label">Signs read back</span>
+        <span class="badge bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
+              role="status" aria-label="Signs: consistent across every round">&plusmn; consistent</span>
+    </div>
+    <div class="bg-white/5 border border-white/10 rounded-2xl p-5">
+        <p class="text-sm text-white/60 leading-relaxed">
+            Master data is read signed, exactly as keyed. A negative &Delta;TZ or
+            &Delta;AZ is a normal control value on this machine, not an error, and
+            the fitted answer carries the same sign back.
+        </p>
+        ${note ? `<p class="text-xs text-white/40 leading-relaxed mt-2">${escapeHtml(note)}</p>` : ''}
+    </div>
+    <div class="grid grid-cols-3 gap-2" aria-label="Sign per axis">${tiles}</div>
+</div>`;
+    }
+
+    return `
+<div class="space-y-4" id="sign-card">
+    <div class="flex items-baseline gap-3 flex-wrap">
+        <span class="field-label">Signs read back</span>
+        <span class="badge bg-red-500/10 text-red-300 border border-red-500/20"
+              role="alert" aria-label="Sign disagreement between rounds">
+            <span aria-hidden="true">&#9888;&#xFE0E;</span> sign disagreement
+        </span>
+    </div>
+    <div class="bg-red-500/5 border border-red-500/30 rounded-2xl p-5 space-y-3"
+         role="region" aria-label="Sign disagreement warning">
+        <p class="text-sm font-medium text-red-200 leading-snug">
+            One axis carries opposite signs at the same magnitude, so this is a
+            typing mistake rather than anything the machine did.
+        </p>
+        <p class="text-sm text-white/60 leading-relaxed">${escapeHtml(note || '')}</p>
+    </div>
+    <div class="grid grid-cols-3 gap-2" aria-label="Sign per axis">${tiles}</div>
+</div>`;
+}
+
 export function conventionCard(estimate) {
     const convention = estimate?.validation?.convention;
 
@@ -494,7 +587,33 @@ export function conventionCard(estimate) {
     // never throws or shows an empty husk.
     if (!convention) return '';
 
-    const { self_verifying, leverage_ratio, leverage_by_axis, detectable, note } = convention;
+    const {
+        self_verifying,
+        leverage_ratio,
+        leverage_by_axis,
+        detectable,
+        note,
+        blocked_by_signs,
+    } = convention;
+
+    // A flipped sign inflates the apparent spread of the loaded values, so the
+    // leverage number is meaningless until it is fixed. Saying so beats printing a
+    // confident 815076x on a data set that cannot be used.
+    if (blocked_by_signs) {
+        return `
+<div class="space-y-4" id="convention-card">
+    <div class="flex items-baseline gap-3 flex-wrap">
+        <span class="field-label">Setup convention</span>
+        <span class="badge bg-white/5 text-white/50 border border-white/10"
+              role="status" aria-label="Setup convention: not assessed until the signs are fixed">
+            not assessed yet
+        </span>
+    </div>
+    <div class="bg-white/5 border border-white/10 rounded-2xl p-5">
+        <p class="text-sm text-white/60 leading-relaxed">${escapeHtml(note || '')}</p>
+    </div>
+</div>`;
+    }
 
     // ---- per-axis detectability indicators --------------------------------- //
     const AXIS_COLOUR = {

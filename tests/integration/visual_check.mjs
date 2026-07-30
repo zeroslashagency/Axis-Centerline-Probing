@@ -438,6 +438,118 @@ async function main() {
     await new Promise((resolve) => setTimeout(resolve, 900));
     await cdp.screenshot('11-validation.png');
 
+    console.log('\nSigns read back: the card is on the page for a clean set');
+    const signOk = await cdp.evaluate(`(() => {
+        const panel = document.getElementById('sign-panel');
+        const text = panel.textContent.replace(/\\s+/g, ' ');
+        return {
+            present: panel !== null,
+            height: Math.round(panel.getBoundingClientRect().height),
+            consistent: /consistent/i.test(text),
+            perAxis: ['TZ', 'AY', 'AZ'].every((name) => text.includes(name)),
+            hasNaN: /NaN/.test(panel.innerHTML),
+        };
+    })()`);
+    check('sign panel rendered', signOk.present === true);
+    check('sign panel has real height', signOk.height > 100, String(signOk.height));
+    check('a clean set is reported consistent', signOk.consistent === true);
+    check('the sign is shown for every axis', signOk.perAxis === true);
+    check('no NaN in the sign markup', signOk.hasNaN === false);
+
+    console.log('\nSigned entry: the notebook values, negative, keyed through the real DOM');
+    const NEG = [
+        { tz: -607.681, ay: 280.405, az: -407.518, r: 127.005, a1: 0, a2: 0.150, b1: 0.130, b2: 0.000 },
+        { tz: -607.681, ay: 280.405, az: -407.528, r: 127.005, a1: 0, a2: 0.152, b1: 0.130, b2: 0.002 },
+        { tz: -607.681, ay: 280.390, az: -407.538, r: 127.005, a1: 0, a2: 0.148, b1: 0.131, b2: 0.001 },
+        { tz: -607.681, ay: 280.390, az: -407.548, r: 127.005, a1: 0, a2: 0.151, b1: 0.129, b2: 0.002 },
+        { tz: -607.681, ay: 280.400, az: -407.558, r: 127.005, a1: 0, a2: 0.149, b1: 0.130, b2: 0.001 },
+    ];
+    for (let index = 0; index < NEG.length; index += 1) {
+        await fillRow(index, NEG[index]);
+    }
+    // A number input silently rejects text it cannot parse, so confirm the minus
+    // is really in the field before trusting what comes back.
+    const kept = await cdp.evaluate(`(() => {
+        const rows = [...document.querySelectorAll('#entry-tbody tr[data-row-id]')];
+        return rows.slice(0, 5).map((row) => ({
+            tz: row.querySelector('input[data-field="tz"]').value,
+            az: row.querySelector('input[data-field="az"]').value,
+        }));
+    })()`);
+    check('the minus sign stays in the TZ field',
+        kept.every((row) => row.tz.startsWith('-')), JSON.stringify(kept[0]));
+    check('the minus sign stays in the AZ field',
+        kept.every((row) => row.az.startsWith('-')), JSON.stringify(kept[0]));
+
+    await calculate();
+    const negAnswer = await cdp.evaluate(`(() => {
+        const panel = document.getElementById('estimate-panel');
+        const signs = document.getElementById('sign-panel');
+        const text = panel.textContent.replace(/\\s+/g, ' ');
+        return {
+            negativeTZ: /-607\\.\\d+/.test(text),
+            negativeAZ: /-407\\.\\d+/.test(text),
+            signsText: signs.textContent.replace(/\\s+/g, ' '),
+            hasNaN: /NaN/.test(panel.innerHTML + signs.innerHTML),
+        };
+    })()`);
+    check('the answer prints a negative TZ', negAnswer.negativeTZ === true);
+    check('the answer prints a negative AZ', negAnswer.negativeAZ === true);
+    check('the sign card reports both axes negative',
+        /negative/i.test(negAnswer.signsText), negAnswer.signsText.slice(0, 140));
+    check('no NaN on the signed answer', negAnswer.hasNaN === false);
+
+    await cdp.evaluate(`document.getElementById('estimate-section').scrollIntoView()`);
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    await cdp.screenshot('14-signed-negative-answer.png');
+
+    console.log('\nA dropped minus sign is called out instead of blaming the machine');
+    await fillRow(0, { ...NEG[0], az: 407.518 });
+    await calculate();
+    const flip = await cdp.evaluate(`(() => {
+        const signs = document.getElementById('sign-panel');
+        const verdict = document.getElementById('verdict-panel');
+        return {
+            warned: /sign disagreement/i.test(signs.textContent),
+            namesRow: /test case 1/i.test(signs.textContent),
+            headline: verdict.textContent.replace(/\\s+/g, ' ').slice(0, 200),
+            alertRole: signs.innerHTML.includes('role="alert"'),
+            height: Math.round(signs.getBoundingClientRect().height),
+        };
+    })()`);
+    check('the sign card warns', flip.warned === true);
+    check('the offending row is named on screen', flip.namesRow === true);
+    check('the verdict headline leads with the sign',
+        /sign/i.test(flip.headline), flip.headline);
+    check('the warning is announced to assistive tech', flip.alertRole === true);
+    check('the warning has real height', flip.height > 150, String(flip.height));
+
+    await cdp.evaluate(`document.getElementById('sign-panel').scrollIntoView()`);
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    await cdp.screenshot('15-sign-disagreement.png');
+
+    // Put the whole set back the way it was -- positive, unbroken -- so every
+    // section that follows keeps testing what it was written to test.
+    const POSITIVE_ROWS = [
+        { tz: 607.681, ay: 280.405, az: 407.518, r: 127.005, a1: 0, a2: 0.150, b1: 0.130, b2: 0.000 },
+        { tz: 607.681, ay: 280.405, az: 407.668, r: 127.005, a1: 0, a2: 0.152, b1: 0.130, b2: 0.002 },
+        { tz: 607.681, ay: 280.390, az: 407.668, r: 127.005, a1: 0, a2: 0.148, b1: 0.131, b2: 0.001 },
+        { tz: 607.681, ay: 280.390, az: 407.688, r: 127.005, a1: 0, a2: 0.151, b1: 0.129, b2: 0.002 },
+        { tz: 607.681, ay: 280.400, az: 407.668, r: 127.005, a1: 0, a2: 0.149, b1: 0.130, b2: 0.001 },
+    ];
+    for (let index = 0; index < POSITIVE_ROWS.length; index += 1) {
+        await fillRow(index, POSITIVE_ROWS[index]);
+    }
+    await calculate();
+    const restored = await cdp.evaluate(`(() => {
+        const text = document.getElementById('estimate-panel').textContent;
+        // A positive value prints without a sign: a leading "+" cannot be pasted
+        // into a number input, so it is deliberately not shown.
+        return /[^-]607\\.\\d+/.test(text) && !/-607\\.\\d+/.test(text);
+    })()`);
+    check('the positive data set is restored for the sections that follow',
+        restored === true);
+
     console.log('\nAdjust module re-checks a nudged value against every round');
     const adjustInitial = await cdp.evaluate(`(() => {
         const section = document.getElementById('adjust-section');
@@ -642,7 +754,9 @@ async function main() {
     // than hardcoded: these rows do not fit to the value that was loaded in the
     // control, which is the entire reason the tool exists.
     const agreed = await cdp.evaluate(`(async () => {
-        const free = /Readings alone say ([\\d.]+)/.exec(
+        // The sign has to be part of the capture: master data is signed, and a
+        // regex that only matched digits would silently lock at the absolute value.
+        const free = /Readings alone say ([-+]?[\\d.]+)/.exec(
             document.getElementById('lock-panel').textContent.replace(/\\s+/g, ' ')
         );
         if (!free) return { agrees: false, text: 'could not read the free estimate' };

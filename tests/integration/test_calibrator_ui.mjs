@@ -567,14 +567,20 @@ async function main() {
     check('the verdict is one of the three grades',
         ['trustworthy', 'provisional', 'not trustworthy'].includes(validation.verdict.grade),
         validation.verdict.grade);
-    // Seven since the station-order convention check was added: a set whose
-    // loaded values never move cannot tell a reversed setup from a correct one.
-    check('seven named checks are reported',
-        (validation.verdict.checks || []).length === 7,
+    // Eight: the station-order convention check, plus the sign check added after
+    // a notebook page showed one axis re-keyed with the minus sign dropped.
+    check('eight named checks are reported',
+        (validation.verdict.checks || []).length === 8,
         String((validation.verdict.checks || []).length));
     check('the convention check is among them',
         (validation.verdict.checks || []).some(
             (c) => c.name === 'Convention self-checkable'));
+    check('the sign check is among them',
+        (validation.verdict.checks || []).some(
+            (c) => c.name === 'Signs agree across the set'));
+    check('the sign check leads the list',
+        (validation.verdict.checks || [])[0]?.name === 'Signs agree across the set',
+        (validation.verdict.checks || [])[0]?.name);
     check('every check carries the statistic behind it',
         validation.verdict.checks.every((c) => c.name && c.statistic && typeof c.pass === 'boolean'));
     check('a failing check cannot leave the grade trustworthy',
@@ -714,6 +720,99 @@ async function main() {
         check('convention-panel does not contain NaN', !/NaN/.test(convPanelHtml));
         check('convention-panel does not throw on render',
             typeof convPanelHtml === 'string');
+    }
+
+    section('Signed master data: negative values survive the round trip');
+    {
+        // The operator's notebook holds TZ -607.681 and AZ -407.518. Entering the
+        // sign must reach the API, come back in the answer, and be printed.
+        const negDoc = buildDocumentFromMarkup().doc;
+        const negApp = new CalibratorApp({ api, document: negDoc, storage: memoryStorage() });
+        await negApp.init();
+        const NEG_ROWS = GOOD_ROWS.map((row, index) => ({
+            ...row,
+            tz: -607.681,
+            az: -(407.518 + index * 0.010),
+        }));
+        NEG_ROWS.forEach((values, index) => fillRow(negApp, index, values));
+
+        const collected = negApp.collectAllRows();
+        check('the minus sign survives collection',
+            collected.every((t) => Number(t.master.TZ) < 0 && Number(t.master.AZ) < 0),
+            String(collected[0]?.master?.AZ));
+
+        await negApp.calculateBatch();
+        const negEstimate = negApp.estimateResult?.estimate;
+        check('a negative set produces an estimate', !!negEstimate);
+        check('fitted TZ stays negative', Number(negEstimate.master.TZ) < 0,
+            String(negEstimate?.master?.TZ));
+        check('fitted AZ stays negative', Number(negEstimate.master.AZ) < 0,
+            String(negEstimate?.master?.AZ));
+        check('the sign check passes on consistent negatives',
+            negEstimate.validation?.signs?.consistent === true);
+
+        const negPanel = negApp.el('estimate-panel').innerHTML;
+        check('the printed answer carries the minus sign',
+            negPanel.includes('-607.') && negPanel.includes('-407.'));
+        check('no NaN leaked into the negative render', !/NaN/.test(negPanel));
+    }
+
+    section('Signed master data: a dropped minus sign is named, not blamed on the machine');
+    {
+        const flipDoc = buildDocumentFromMarkup().doc;
+        const flipApp = new CalibratorApp({ api, document: flipDoc, storage: memoryStorage() });
+        await flipApp.init();
+        // Four rows negative, the first positive: the transcription slip itself.
+        const FLIP_ROWS = GOOD_ROWS.map((row, index) => ({
+            ...row,
+            tz: -607.681,
+            az: (index === 0 ? 1 : -1) * (407.518 + index * 0.010),
+        }));
+        FLIP_ROWS.forEach((values, index) => fillRow(flipApp, index, values));
+        await flipApp.calculateBatch();
+
+        const flipped = flipApp.estimateResult?.estimate;
+        check('the flip is reported', flipped?.validation?.signs?.consistent === false);
+        check('AZ is the axis named',
+            (flipped?.validation?.signs?.suspect_axes || []).includes('AZ'));
+        check('the offending row is named',
+            (flipped?.validation?.signs?.by_axis?.AZ?.rounds_to_check || []).includes(1));
+        check('the headline talks about the sign',
+            /sign/i.test(flipped?.validation?.verdict?.headline || ''),
+            flipped?.validation?.verdict?.headline);
+
+        const signHtml = flipApp.el('sign-panel').innerHTML;
+        check('sign-panel is wired in the live app', flipApp.el('sign-panel') !== null);
+        check('sign-panel warns visibly', /sign disagreement/i.test(signHtml));
+        check('sign-panel does not rely on colour alone', signHtml.includes('role="alert"'));
+        check('sign-panel names the row', /test case 1/.test(signHtml));
+        check('sign-panel contains no NaN', !/NaN/.test(signHtml));
+    }
+
+    section('Sign card degrades gracefully when the field is absent');
+    {
+        const { signCard } = await import(join(UI_DIR, 'js', 'validation.js'));
+        check('null estimate renders empty', signCard(null) === '');
+        check('missing validation renders empty', signCard({ master: {} }) === '');
+        check('missing signs block renders empty',
+            signCard({ validation: { verdict: { checks: [] } } }) === '');
+        const okHtml = signCard({
+            validation: {
+                signs: {
+                    consistent: true,
+                    suspect_axes: [],
+                    by_axis: {
+                        TZ: { sign: 'negative', rounds_to_check: [] },
+                        AY: { sign: 'positive', rounds_to_check: [] },
+                        AZ: { sign: 'negative', rounds_to_check: [] },
+                    },
+                    note: 'every axis keeps one sign',
+                },
+            },
+        });
+        check('a consistent set renders a calm confirmation', /consistent/i.test(okHtml));
+        check('the confirmation reports the sign per axis', /negative/i.test(okHtml));
+        check('the confirmation carries a status role', okHtml.includes('role="status"'));
     }
 
     section('Risk 2 — uncertainty floor annotation: absent field degrades gracefully');

@@ -17,7 +17,7 @@ import {
 } from './render.js';
 import { chartGrid, lockPanel, toolGeometryPanel } from './charts.js';
 import { DEFAULT_CONVENTIONS, refreshToolkit, toolkitPanel } from './toolkit.js';
-import { conventionCard, statisticsPanel, validationCharts, verdictPanel } from './validation.js';
+import { conventionCard, signCard, statisticsPanel, validationCharts, verdictPanel } from './validation.js';
 import { adjustPanel, adjustResult } from './adjust.js';
 
 const STORAGE_KEY = 'calibrator.runId';
@@ -325,9 +325,9 @@ export class CalibratorApp {
         
         return `
 <tr data-row-id="${rowId}">
-    <td class="py-2 px-2"><input type="number" step="0.0001" placeholder="607.681" class="${inputClass}" data-field="tz"></td>
-    <td class="py-2 px-2"><input type="number" step="0.0001" placeholder="280.405" class="${inputClass}" data-field="ay"></td>
-    <td class="py-2 px-2"><input type="number" step="0.0001" placeholder="407.518" class="${inputClass}" data-field="az"></td>
+    <td class="py-2 px-2"><input type="number" step="0.0001" placeholder="-607.681" aria-label="Loaded delta TZ in mm, signed" class="${inputClass}" data-field="tz"></td>
+    <td class="py-2 px-2"><input type="number" step="0.0001" placeholder="280.405" aria-label="Loaded delta AY in mm, signed" class="${inputClass}" data-field="ay"></td>
+    <td class="py-2 px-2"><input type="number" step="0.0001" placeholder="-407.518" aria-label="Loaded delta AZ in mm, signed" class="${inputClass}" data-field="az"></td>
     <td class="py-2 px-2"><input type="number" step="0.0001" placeholder="127.005" class="${inputClass}" data-field="r"></td>
     <td class="py-2 px-2"><input type="number" step="0.0001" placeholder="0.000" class="${inputClass}" data-field="a1"></td>
     <td class="py-2 px-2"><input type="number" step="0.0001" placeholder="0.000" class="${inputClass}" data-field="a2"></td>
@@ -552,6 +552,9 @@ export class CalibratorApp {
             this.show('lock-section', true);
 
             this.setHtml('verdict-panel', verdictPanel(estimate));
+            // Signs first: when a minus sign is missing every panel below it is
+            // reporting the same fault in a different unit.
+            this.setHtml('sign-panel', signCard(estimate));
             this.setHtml('convention-panel', conventionCard(estimate));
             this.setHtml('statistics-panel', statisticsPanel(estimate));
             this.setHtml('validation-charts', validationCharts(estimate));

@@ -452,6 +452,36 @@ CONDITION_LIMIT = 1e8
 #: honestly claim to have checked the setup, and says so instead of implying it.
 CONVENTION_LEVERAGE_MIN = 4.0
 
+#: How much bigger the raw spread of an axis's loaded values must be than the
+#: spread of their magnitudes before a mixed sign is called a keying mistake.
+#:
+#: Hurco stores TZ and AZ as signed values, and on a real control they are often
+#: negative (a notebook page from the shop floor: TZ -607.681, AZ -407.518).  So
+#: negatives are legitimate input and are never rejected.  What is NOT legitimate
+#: is the same axis carrying opposite signs across rounds of one setup: the rotary
+#: centerline does not travel 815 mm between two probings.  That is a dropped or
+#: added minus sign while re-keying the table.
+#:
+#: The tell is the ratio of the two spreads.  With AZ entered as -407.518 on one
+#: row and +407.668 on the others the raw spread is 815.186 mm while the spread of
+#: the magnitudes is 0.170 mm -- a ratio near 4800.  An axis genuinely sitting on
+#: zero (AY at -0.002 and +0.003) gives a ratio of 5.  Ten separates them by a wide
+#: margin in both directions, and the check only ever fires when both signs are
+#: present on values large enough to mean something.
+#:
+#: Why this needs its own check: the fit CANNOT absorb a flipped sign, so it turns
+#: the whole set to noise -- the notebook data above returns chi2/dof = 39709, a
+#: reproducibility ratio of 7160 and five failed checks, all of them blaming the
+#: indicator or the setup.  Every number the operator sees points at the machine
+#: when the fault is one minus sign in one cell.
+SIGN_FLIP_SPREAD_RATIO = 10.0
+
+#: Magnitude below which a loaded value's sign carries no information, mm.  An
+#: axis parked at zero may read -0.0004 one round and +0.0002 the next; that is
+#: the indicator's last digit, not a keying error.  Ten microns is comfortably
+#: above indicator resolution and far below any real centerline value.
+SIGN_SIGNIFICANT_MM = 0.010
+
 #: Default allowance on a locked reference tool reading, mm.
 #:
 #: Five microns: tighter than this and normal tool-setter repeatability trips the
@@ -854,6 +884,7 @@ def _reference_master(trials: Sequence[Trial]) -> Dict[str, float]:
 def _convention_leverage(
     usable: Sequence[Tuple[int, Any, Any, Dict[str, float]]],
     reading_sigma: float,
+    signs_consistent: bool = True,
 ) -> Dict[str, Any]:
     """Whether THIS data set could catch a reversed station order.
 
@@ -880,7 +911,29 @@ def _convention_leverage(
     # corrupts the whole set.  So the set is self-verifying when ANY axis carries
     # enough leverage to expose it, and the headline ratio is the best available.
     best = max(per_axis.values()) if per_axis else 0.0
-    self_verifying = any(detectable.values())
+
+    # A flipped sign manufactures leverage out of nothing: with AZ entered as
+    # -407.518 on one row and +407.668 on the rest, the "spread" is 815 mm and this
+    # check reported 815076x and a reassuring green "self-verifying" on a data set
+    # that is not usable at all.  Leverage only means something once the signs
+    # agree, so the claim is withheld until they do.
+    self_verifying = signs_consistent and any(detectable.values())
+
+    if not signs_consistent:
+        note = (
+            "Whether this set could catch a reversed station order cannot be judged "
+            "yet: one axis carries opposite signs between rounds, which inflates "
+            "the apparent spread of the loaded values by roughly twice the offset. "
+            "Correct the sign and calculate again to get a real answer here."
+        )
+        return {
+            "self_verifying": False,
+            "leverage_ratio": best,
+            "leverage_by_axis": per_axis,
+            "detectable": detectable,
+            "note": note,
+            "blocked_by_signs": True,
+        }
 
     if self_verifying:
         note = (
@@ -903,6 +956,111 @@ def _convention_leverage(
         "leverage_ratio": best,
         "leverage_by_axis": per_axis,
         "detectable": detectable,
+        "note": note,
+        "blocked_by_signs": False,
+    }
+
+
+def _sign_consistency(
+    usable: Sequence[Tuple[int, Any, Any, Dict[str, float]]]
+) -> Dict[str, Any]:
+    """Whether each axis's loaded values keep one sign across the set.
+
+    Signed input is expected: a Hurco control holds TZ and AZ negative on plenty
+    of machines, and every value here passes through untouched whatever its sign.
+    This only asks whether ONE axis changed sign between rounds of the same setup,
+    which no rotary geometry can do -- see SIGN_FLIP_SPREAD_RATIO for the measured
+    failure and why the fit itself cannot report it.
+
+    Returns the sign actually seen per axis so the operator can be shown what the
+    tool read, rather than being told a value was "invalid".
+    """
+    per_axis: Dict[str, Dict[str, Any]] = {}
+    suspect: List[str] = []
+
+    for name in PARAMETERS:
+        values = [loaded[name] for _, _, _, loaded in usable]
+        significant = [v for v in values if abs(v) >= SIGN_SIGNIFICANT_MM]
+        negatives = [position for (position, _, _, loaded) in usable
+                     if loaded[name] < 0.0 and abs(loaded[name]) >= SIGN_SIGNIFICANT_MM]
+        positives = [position for (position, _, _, loaded) in usable
+                     if loaded[name] > 0.0 and abs(loaded[name]) >= SIGN_SIGNIFICANT_MM]
+
+        raw_spread = (max(values) - min(values)) if values else 0.0
+        magnitudes = [abs(v) for v in values]
+        magnitude_spread = (max(magnitudes) - min(magnitudes)) if magnitudes else 0.0
+
+        mixed = bool(negatives) and bool(positives)
+        # A mixed sign is only a keying error when the magnitudes agree: that is
+        # what makes the raw spread enormous compared with the real variation.
+        ratio = (
+            raw_spread / magnitude_spread
+            if magnitude_spread > 0.0
+            else (float("inf") if raw_spread > 0.0 else 0.0)
+        )
+        flipped = mixed and ratio >= SIGN_FLIP_SPREAD_RATIO
+
+        if flipped:
+            suspect.append(name)
+
+        if not significant:
+            sign = "zero"
+        elif negatives and positives:
+            sign = "mixed"
+        elif negatives:
+            sign = "negative"
+        else:
+            sign = "positive"
+
+        # The minority rows are the ones to look at: four rows agreeing and one
+        # disagreeing means the one is mis-keyed, not the four.
+        if flipped:
+            odd = negatives if len(negatives) <= len(positives) else positives
+        else:
+            odd = []
+
+        per_axis[name] = {
+            "sign": sign,
+            "negative_rounds": negatives,
+            "positive_rounds": positives,
+            "raw_spread": raw_spread,
+            "magnitude_spread": magnitude_spread,
+            "spread_ratio": ratio if math.isfinite(ratio) else None,
+            "sign_flip_suspected": flipped,
+            "rounds_to_check": sorted(odd),
+        }
+
+    consistent = not suspect
+
+    if consistent:
+        signs = ", ".join(
+            f"{name} {per_axis[name]['sign']}" for name in PARAMETERS
+        )
+        note = (
+            f"Every axis keeps one sign across the set ({signs}). Signed master "
+            f"data is read as entered: a negative loaded value is a real control "
+            f"value, not an error."
+        )
+    else:
+        parts = []
+        for name in suspect:
+            rows = ", ".join(str(p) for p in per_axis[name]["rounds_to_check"])
+            parts.append(f"{name} on test case(s) {rows}")
+        note = (
+            "The sign on "
+            + "; ".join(parts)
+            + " disagrees with the rest of the set at the same magnitude. A rotary "
+            "centerline cannot move by twice its own offset between two probings, "
+            "so this is a missing or extra minus sign while re-keying, not a "
+            "machine fault. Fix the sign on those rows and calculate again -- "
+            "every other check below is meaningless until it is corrected, because "
+            "the fit has no way to absorb a flipped sign."
+        )
+
+    return {
+        "consistent": consistent,
+        "suspect_axes": suspect,
+        "by_axis": per_axis,
         "note": note,
     }
 
@@ -1581,8 +1739,20 @@ def estimate_master_data(
             f"remaining axes each gain a degree of freedom.",
         )
 
-    convention = _convention_leverage(usable, repeatability)
-    if not convention["self_verifying"]:
+    # The sign check goes FIRST in the notes: when it fires, every other note is
+    # a downstream symptom of the same mis-keyed minus sign, and burying the cause
+    # under seven lines blaming the indicator is how an operator ends up
+    # re-shimming a machine that was fine.
+    sign_check = _sign_consistency(usable)
+    if not sign_check["consistent"]:
+        notes.insert(0, sign_check["note"])
+
+    convention = _convention_leverage(
+        usable, repeatability, signs_consistent=sign_check["consistent"]
+    )
+    if convention.get("blocked_by_signs"):
+        pass  # the sign note already says what to do; a second note would repeat it
+    elif not convention["self_verifying"]:
         notes.append(
             "The loaded master data is the same in every round, so this fit cannot "
             "verify that the stations were indicated in the expected order. A "
@@ -1650,7 +1820,9 @@ def estimate_master_data(
                 dof,
                 convention,
                 effective_dof,
+                sign_check,
             ),
+            "signs": sign_check,
             "consistency": consistency,
             "variance_components": components,
             "cross_validation": cross_validation,
@@ -2508,6 +2680,7 @@ def _verdict(
     dof: int,
     convention: Dict[str, Any],
     effective_dof: int,
+    signs: Dict[str, Any],
 ) -> Dict[str, Any]:
     """One plain-language answer to "can I trust this?", with the reasons.
 
@@ -2516,6 +2689,19 @@ def _verdict(
     the operator stops reading the detail.
     """
     checks: List[Dict[str, Any]] = [
+        {
+            # Listed first on purpose.  A flipped sign fails five of the checks
+            # below with statistics in the tens of thousands, none of which names
+            # the cause; this one does, and the headline promotes it.
+            "name": "Signs agree across the set",
+            "pass": bool(signs["consistent"]),
+            "detail": signs["note"],
+            "statistic": (
+                "one sign per axis"
+                if signs["consistent"]
+                else "sign disagreement on " + ", ".join(signs["suspect_axes"])
+            ),
+        },
         {
             "name": "Scatter matches repeatability",
             "pass": bool(consistency["consistent"]),
@@ -2625,6 +2811,28 @@ def _verdict(
             f"{failed[0]['detail'].capitalize()}. The fitted values are still the "
             f"best estimate from what was entered, but use the wider (externally "
             f"consistent) error bars when deciding."
+        )
+    elif not signs["consistent"]:
+        # A sign disagreement is a data-entry fault, not a measurement one, and it
+        # invalidates every statistic computed after it.  So it owns the headline
+        # instead of being one of "5 checks failed" -- the operator needs to fix a
+        # cell and press calculate again, not question their indicator.
+        grade = "not trustworthy"
+        rows = sorted({
+            position
+            for name in signs["suspect_axes"]
+            for position in signs["by_axis"][name]["rounds_to_check"]
+        })
+        listed = ", ".join(str(position) for position in rows)
+        headline = (
+            "Check the sign on test case "
+            + listed
+            + f": {', '.join(signs['suspect_axes'])} disagrees with the rest"
+        )
+        detail = (
+            signs["note"]
+            + f" The other {len(failed) - 1} failed check(s) are consequences of "
+            f"the same entry, so they will clear once the sign is corrected."
         )
     else:
         grade = "not trustworthy"

@@ -159,8 +159,21 @@ def build_blueprint(service: CalibrationService | None = None,
                     "verdict": (
                         "object -- grade (trustworthy | provisional | not "
                         "trustworthy), headline, detail, and the list of checks "
-                        "with their statistics. Seven checks: any red one pulls "
+                        "with their statistics. Eight checks: any red one pulls "
                         "the grade down."
+                    ),
+                    "signs": (
+                        "object -- {\"consistent\": bool, \"suspect_axes\": [...], "
+                        "\"by_axis\": {\"TZ\": {\"sign\": negative | positive | "
+                        "mixed | zero, \"rounds_to_check\": [...], ...}}, "
+                        "\"note\": text}. Master data is accepted signed and used "
+                        "as entered -- negative TZ and AZ are normal control "
+                        "values. What this reports is one axis carrying OPPOSITE "
+                        "signs at the same magnitude across rounds, which is a "
+                        "dropped minus sign while re-keying rather than anything "
+                        "the machine did. It owns the verdict headline when it "
+                        "fires, because the fit cannot absorb a flipped sign and "
+                        "the other checks all fail as a consequence."
                     ),
                     "convention": (
                         "object -- {\"self_verifying\": bool, \"leverage_ratio\": "

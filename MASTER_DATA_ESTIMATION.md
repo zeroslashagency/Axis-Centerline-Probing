@@ -238,12 +238,13 @@ it. No charting library is loaded; there is a browser check asserting that.
 ## Can this answer be trusted
 
 A number with an error bar is still just a number if nothing checked whether the
-error bar is believable. Seven checks run on every fit, each answering one question
+error bar is believable. Eight checks run on every fit, each answering one question
 in the operator's own terms, and the panel leads with the verdict rather than the
 value: **trustworthy**, **provisional**, or **not trustworthy**.
 
 | Check | Question | Statistic | Fails when |
 | --- | --- | --- | --- |
+| Signs agree across the set | Did one axis change sign between rounds? | raw spread / magnitude spread | opposite signs at the same magnitude |
 | Enough spare data to judge the fit | Is there independent spare information? | effective degrees of freedom | no distinct spare rounds |
 | Convention self-checkable | Could this set catch a reversed station order? | loaded spread / measurement noise | spread below 4&times; noise |
 | Scatter matches repeatability | Do the rounds disagree by more than the indicator's own noise? | reduced &chi;&sup2; and the Birge ratio | &chi;&sup2;/&nu; outside 0.6&ndash;5.0 |
@@ -257,6 +258,29 @@ normal-matrix conditioning. That check could never fire: the design matrix is
 identity-diagonal, so the condition number is 1.0 for every data set that has ever
 been submitted, including five copies of one round. It has been replaced by the
 convention check below, which is measured rather than nominal.
+
+**Signs agree across the set.** Master data is signed, and on many machines it is
+negative: the shop notebook this was checked against reads `TZ -607.681` and
+`AZ -407.518`. Those values are accepted and used exactly as keyed, and the fitted
+answer carries the sign back &mdash; a consistently negative six-round set recovers
+its truth to 0.3&nbsp;&micro;m.
+
+What is not legitimate is one axis carrying *opposite* signs at the same magnitude
+across rounds of one setup. A rotary centerline does not travel 815&nbsp;mm between
+two probings, so that is a dropped minus sign while re-keying the table. The fit
+cannot absorb it, and before this check existed it did not have to: the notebook's
+own rows with `AZ` positive on the first round and negative on the rest returned
+&chi;&sup2;/&nu;&nbsp;=&nbsp;39709, a reproducibility ratio of 7160, and five failed
+checks &mdash; every one of them blaming the indicator, the setup or the thermal
+state. The operator would have gone looking at the machine.
+
+The tell is the ratio of two spreads. With `AZ` at `-407.518` on one row and
+`+407.668` on the others the raw spread is 815.186&nbsp;mm while the spread of the
+magnitudes is 0.170&nbsp;mm &mdash; a ratio near 4800. An axis genuinely sitting on
+zero (`AY` at `-0.002` then `+0.003`) gives a ratio of 5. The threshold is 10, and
+only values above 10&nbsp;&micro;m count, so the indicator's last digit never trips
+it. When the check fires it owns the verdict headline and the first operator note,
+because every other red check is a symptom of the same cell.
 
 **Convention self-checkable.** The four stations are indicated in an order the tool
 cannot see. If `A2` and `B1` are read in reverse, the answer comes back wrong by

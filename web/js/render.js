@@ -422,6 +422,10 @@ export function estimatePanel(payload) {
         <p class="mono text-sm text-sky-400">${name}</p>
         ${observable ? '' : '<span class="badge bg-yellow-500/10 text-yellow-400 border border-yellow-500/20">not observable</span>'}
     </div>
+    <!-- fmt, not signed: the minus sign is carried through (that is the whole
+         point of accepting signed master data) but no "+" is prepended, because a
+         number input silently rejects a leading plus and this value gets copied
+         straight into the adjust boxes and the control. -->
     <p class="mono text-3xl text-white leading-none mb-2">${fmt(value)}</p>
     <p class="text-xs text-white/40 mb-3">${escapeHtml(labels[name])}</p>
     <div class="space-y-1 text-xs">
