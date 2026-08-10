@@ -440,19 +440,7 @@ export class CalibratorApp {
     }
 
     clearFieldErrors() {
-        ['tz', 'ay', 'az'].forEach((axis) => {
-            const input = this.el(`lock-${axis}-value`);
-            if (!input) return;
-            input.classList.remove('border-red-500/50');
-            input.removeAttribute('aria-invalid');
-        });
-        ['lock-tool-value', 'lock-tool-tolerance'].forEach((id) => {
-            const input = this.el(id);
-            if (!input) return;
-            input.classList.remove('border-red-500/50');
-            input.removeAttribute('aria-invalid');
-        });
-
+        // dead lock UI removed - backend compat only (no lock-* DOM in 8-only mode)
         const tbody = this.el('entry-tbody');
         if (!tbody) return;
 
@@ -474,49 +462,12 @@ export class CalibratorApp {
     }
 
     // -- locks -------------------------------------------------------------- #
-
-    /**
-     * Read the lock controls.
-     *
-     * A ticked box with an empty value is NOT a lock at zero -- that would pin an
-     * axis hundreds of millimetres from the truth and present the result as
-     * exact. An empty box means the axis stays free, and the status line says so.
-     */
-    collectLocks() {
-        const locks = {};
-        AXES.forEach((axis) => {
-            const toggle = this.el(`lock-${axis.toLowerCase()}-on`);
-            const input = this.el(`lock-${axis.toLowerCase()}-value`);
-            if (!toggle || !toggle.checked || !input) {
-                locks[axis] = null;
-                return;
-            }
-            const text = String(input.value ?? '').trim();
-            const value = Number(text);
-            locks[axis] = text !== '' && Number.isFinite(value) ? value : null;
-        });
-        return locks;
-    }
-
-    collectToolLock() {
-        const toggle = this.el('lock-tool-on');
-        if (!toggle || !toggle.checked) return null;
-
-        const nominalText = String(this.el('lock-tool-value')?.value ?? '').trim();
-        const nominal = Number(nominalText);
-        if (nominalText === '' || !Number.isFinite(nominal)) return null;
-
-        const toleranceText = String(this.el('lock-tool-tolerance')?.value ?? '').trim();
-        const tolerance = Number(toleranceText);
-
-        const payload = { nominal };
-        if (toleranceText !== '' && Number.isFinite(tolerance) && tolerance > 0) {
-            payload.tolerance = tolerance;
-        }
-        return payload;
-    }
-
-    // Removed: Geometry lock status UI — 8-only mode has no locks.
+    // dead lock UI removed - backend compat only: api.js still accepts
+    // locks/tool_lock for compat, but 8-only mode has no lock-* DOM.
+    // These stubs remain so legacy callers do not throw; they return
+    // unlocked values and never touch the DOM.
+    collectLocks() { return { TZ: null, AY: null, AZ: null }; }
+    collectToolLock() { return null; }
     renderLockStatus() {}
 
     // -- batch calculation, continued --------------------------------------- #
@@ -620,9 +571,7 @@ export class CalibratorApp {
 
             const used = estimate.test_cases_used ?? rows.length;
             const flagged = (estimate.outliers || []).length;
-            const disagreeing = Object.keys(estimate.lock_diagnostics || {}).filter(
-                (axis) => estimate.lock_diagnostics[axis].agrees === false
-            );
+            // dead lock UI removed - backend compat only: lock_diagnostics never produced in 8-only mode
             const verdict = estimate.validation?.verdict;
 
             // The verdict outranks everything else in the toast: a fit that failed
@@ -631,11 +580,6 @@ export class CalibratorApp {
                 this.toast(
                     `${verdict.checks_total - verdict.checks_passed} validation ` +
                         `check(s) failed — see Validation before keying these in.`,
-                    'error'
-                );
-            } else if (disagreeing.length) {
-                this.toast(
-                    `${disagreeing.join(', ')} locked, but the readings disagree.`,
                     'error'
                 );
             } else if (verdict && verdict.grade === 'provisional') {
@@ -813,29 +757,7 @@ export class CalibratorApp {
     markRowErrors(fields) {
         if (!fields) return;
 
-        // A rejected lock is not in the table, so mark it where it was typed.
-        Object.keys(fields).forEach((path) => {
-            const lock = /^locks\.(\w+)$/.exec(path);
-            if (lock) {
-                const input = this.el(`lock-${lock[1].toLowerCase()}-value`);
-                if (input) {
-                    input.classList.add('border-red-500/50');
-                    input.setAttribute('aria-invalid', 'true');
-                }
-                return;
-            }
-            const tool = /^tool_lock\.(\w+)$/.exec(path);
-            if (tool) {
-                const id =
-                    tool[1] === 'tolerance' ? 'lock-tool-tolerance' : 'lock-tool-value';
-                const input = this.el(id);
-                if (input) {
-                    input.classList.add('border-red-500/50');
-                    input.setAttribute('aria-invalid', 'true');
-                }
-            }
-        });
-
+        // dead lock UI removed - backend compat only: locks/tool_lock paths ignored in 8-only mode
         const tbody = this.el('entry-tbody');
         if (!tbody) return;
 

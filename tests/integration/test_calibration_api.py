@@ -16,7 +16,7 @@ import unittest
 
 from flask import Flask
 
-from src.calibration.api import build_blueprint
+from src.calibration.routes import build_blueprint
 from src.calibration.service import CalibrationService
 from src.calibration.store import RunStore
 
@@ -336,6 +336,61 @@ class CalibrationAPITest(unittest.TestCase):
         best = self.client.get(f"/api/v2/runs/{run_id}").get_json()["best"]
         self.assertEqual(best["index"], 2)
         self.assertEqual(best["selected_from"], "passing trials")
+
+
+    def test_csv_export_sanitizes_formula_label(self):
+        """OWASP CSV injection: a label starting with = + - @ must not execute."""
+        run_id = self.start_run()
+        for payload in ("=cmd|' /C calc'!A0", "+2+3", "-2+3", "@sum(A1:A10)"):
+            self.add(run_id, label=payload)
+        text = self.client.get(f"/api/v2/runs/{run_id}/export.csv").get_data(as_text=True)
+        # csv.writer quotes fields; the injected char must be prefixed with '
+        for raw in ("=cmd", "+2+3", "-2+3", "@sum"):
+            self.assertNotIn(f'"{raw}', text)
+        self.assertIn("'=cmd", text)
+        self.assertIn("'+2+3", text)
+        self.assertIn("'-2+3", text)
+        self.assertIn("'@sum", text)
+
+    def test_evil_origin_gets_no_cors_header(self):
+        """Only explicit origins are allowed; evil.com must not get ACAO."""
+        # Use real app factory which configures CORS; blueprint-only app has no CORS.
+        import os as _os
+        from unittest.mock import patch as _patch
+        from src.api.server import create_app as _create_app
+        from src.calibration.store import RunStore as _RunStore
+        from src.calibration.service import CalibrationService as _Svc
+        with _patch.dict(_os.environ, {"CALIBRATION_RUN_DIR": self.directory}, clear=False):
+            _app = _create_app()
+            # Replace service store with our temp-dir service so run_id is found
+            # create_app used env dir which is our temp dir, so service already shares it
+            _client = _app.test_client()
+            _client.post("/api/v2/runs", json={"machine_label": "cors-evil"})
+            # Need a real run to GET; use start_run via new client
+            _run_id = _client.post("/api/v2/runs", json={}).get_json()["run_id"]
+            response = _client.get(
+                f"/api/v2/runs/{_run_id}",
+                headers={"Origin": "https://evil.com"},
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertIsNone(response.headers.get("Access-Control-Allow-Origin"))
+
+    def test_allowed_origin_gets_cors_header(self):
+        """Sanity: the configured localhost origins still work."""
+        import os as _os
+        from unittest.mock import patch as _patch
+        from src.api.server import create_app as _create_app
+        with _patch.dict(_os.environ, {"CALIBRATION_RUN_DIR": self.directory}, clear=False):
+            _app = _create_app()
+            _client = _app.test_client()
+            _run_id = _client.post("/api/v2/runs", json={}).get_json()["run_id"]
+            response = _client.get(
+                f"/api/v2/runs/{_run_id}",
+                headers={"Origin": "http://localhost:8080"},
+            )
+            self.assertEqual(
+                response.headers.get("Access-Control-Allow-Origin"), "http://localhost:8080"
+            )
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ import unittest
 
 from flask import Flask
 
-from src.calibration.api import build_blueprint
+from src.calibration.routes import build_blueprint
 
 
 def case(tz, ay, az, a1, a2, b1, b2, tool=127.005):

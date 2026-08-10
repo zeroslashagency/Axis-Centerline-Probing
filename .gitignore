@@ -10,6 +10,7 @@ data/
 
 # Verification artefacts (headless-browser screenshots)
 .verify/
+.verification/
 
 # Vercel
 .vercel/

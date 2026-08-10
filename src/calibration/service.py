@@ -294,12 +294,12 @@ class CalibrationService:
 
     # -- joint estimation --------------------------------------------------- #
 
-    def estimate(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        """Fit master data across a batch of test cases sent in one request.
+    def _parse_and_validate_trials(self, payload: Dict[str, Any]) -> List[Trial]:
+        """Extract and validate `test_cases` from a request payload.
 
-        This is deliberately stateless: the operator fills a table, presses one
-        button, and gets an answer.  Nothing needs to be recorded first, so a
-        batch can be re-keyed and re-fitted freely without polluting a run.
+        Guards MAX_TEST_CASES and runs Trial.from_payload per entry, collecting
+        per-field errors with positional prefixes so every bad cell is named in
+        one response.
         """
         raw_cases = payload.get("test_cases")
         if not isinstance(raw_cases, list):
@@ -328,6 +328,16 @@ class CalibrationService:
 
         if errors:
             raise ValidationError("some test cases are incomplete", errors)
+        return trials
+
+    def estimate(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Fit master data across a batch of test cases sent in one request.
+
+        This is deliberately stateless: the operator fills a table, presses one
+        button, and gets an answer.  Nothing needs to be recorded first, so a
+        batch can be re-keyed and re-fitted freely without polluting a run.
+        """
+        trials = self._parse_and_validate_trials(payload)
 
         locks = self._parse_locks(payload.get("locks"))
         tool_lock = self._parse_tool_lock(payload.get("tool_lock"))
@@ -372,33 +382,7 @@ class CalibrationService:
         same forward model the estimator inverts, so the answer here can never
         contradict the fit.
         """
-        raw_cases = payload.get("test_cases")
-        if not isinstance(raw_cases, list):
-            raise ValidationError(
-                "expected a list of test cases",
-                {"test_cases": "required, must be a list"},
-            )
-        if len(raw_cases) > MAX_TEST_CASES:
-            raise ValidationError(
-                "too many test cases in one request",
-                {"test_cases": f"at most {MAX_TEST_CASES} per request "
-                               f"(received {len(raw_cases)})"},
-            )
-
-        trials: List[Trial] = []
-        errors: Dict[str, str] = {}
-        for position, entry in enumerate(raw_cases, start=1):
-            if not isinstance(entry, dict):
-                errors[f"test_cases.{position}"] = "expected an object"
-                continue
-            try:
-                trials.append(Trial.from_payload(entry))
-            except ValidationError as exc:
-                for name, message in (exc.fields or {}).items():
-                    errors[f"test_cases.{position}.{name}"] = message
-
-        if errors:
-            raise ValidationError("some test cases are incomplete", errors)
+        trials = self._parse_and_validate_trials(payload)
 
         candidate = self._parse_candidate(payload.get("candidate"))
         return {
@@ -563,6 +547,19 @@ class CalibrationService:
 
     # -- export ------------------------------------------------------------- #
 
+    @staticmethod
+    def _sanitize_csv_field(value: object) -> object:
+        """Prefix CSV-injection payloads per OWASP.
+
+        Spreadsheet formulas start with = + - @ (and tab/pipe variants).  A label
+        like ``=cmd|' /C calc'!A0`` would execute on opening the export.  Prefix
+        with a single quote so the cell is treated as text.  Only labels are
+        untrusted free-form text, so only that column needs sanitising.
+        """
+        if isinstance(value, str) and value and value[0] in ("=", "+", "-", "@"):
+            return "'" + value
+        return value
+
     def export_csv(self, run_id: str) -> str:
         """Flat CSV of a run.
 
@@ -591,7 +588,7 @@ class CalibrationService:
             trial = record.trial
             writer.writerow(
                 [
-                    record.index, trial.label, record.recorded_at,
+                    record.index, self._sanitize_csv_field(trial.label), record.recorded_at,
                     "" if trial.g_value is None else trial.g_value,
                     trial.machine.x, trial.machine.y, trial.machine.z,
                     trial.master.TZ, trial.master.AY, trial.master.AZ,

@@ -16,7 +16,7 @@ import os
 from flask import Flask, jsonify, send_from_directory
 from flask_cors import CORS
 
-from src.calibration.api import build_blueprint
+from src.calibration.routes import build_blueprint
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 WEB_DIR = os.path.join(REPO_ROOT, "web")

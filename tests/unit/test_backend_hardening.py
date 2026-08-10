@@ -36,7 +36,7 @@ import unittest
 
 from flask import Flask
 
-from src.calibration.api import build_blueprint
+from src.calibration.routes import build_blueprint
 from src.calibration.models import ValidationError
 from src.calibration.service import MAX_TEST_CASES, CalibrationService
 from src.calibration.store import RunStore

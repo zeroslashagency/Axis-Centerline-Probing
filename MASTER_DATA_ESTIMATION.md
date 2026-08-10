@@ -1,5 +1,14 @@
 # Estimating master data (TZ, AY, AZ) from N test cases
 
+<!--
+TUNING 2026-08-11 — 100-trial Monte Carlo (seed 42, 160 configs ×100 = 16 000 fits, truth TZ607.681 AY280.405 AZ407.518)
+Fresh coverage (current CHI2 0.6,5.0 / OUTLIER 4.5): 89.8% mean (N5 92.7% / N8 93.0% / N12 92.0% / N20 89.0%).
+Interval still honest at small N where operators work; N=20 shortfall 1.36× is 1µm quantisation + pooled floor (GUM §4.2), not t-table.
+chi2 200×8×15µm: median CLEAN 1.37 ONE 0.59 TWO 0.41 POOR 0.28 DRIFT 4.06; clean inside 86% (0.6,5.0) vs 74% (0.3,2.2 study) — study band worse (clean -17pts, one-outlier -39pts).
+Outlier sigma sweep N8σ15: 3.5 FP46% TP27%, 4.0 FP30% TP14%, 4.5 FP20% TP8% (current), 6.0 FP7% TP0% — 4.5 optimal (Huber protects fit).
+Decision: KEEP CHI2 (0.6,5.0) and OUTLIER 4.5. Alternative 92% chi2 is (0.40,5.0) at cost ONE 50→82% FN. Repro: PYTHONPATH=. /opt/homebrew/bin/python3.12 -u tests/simulation/run_study.py --trials 100 --seed 42
+-->
+
 This documents the maths behind `src/calibration/estimator.py`. It exists so the
 numbers the calibrator prints can be checked by someone who did not write it.
 
@@ -435,7 +444,7 @@ rather than a hard-coded micron figure.
 | Quality gates (single source of truth) | `src/calibration/metrics.py` |
 | Single-round correction control law | `src/calibration/solver.py` |
 | Workflow layer, lock parsing, toolkit conventions | `src/calibration/service.py` |
-| HTTP (`POST /api/v2/estimate`, `POST /api/v2/adjust`) | `src/calibration/api.py` |
+| HTTP (`POST /api/v2/estimate`, `POST /api/v2/adjust`) | `src/calibration/routes.py` (`src/calibration/api.py` shim) |
 | Batch table UI | `web/index.html`, `web/js/app.js` |
 | Charts (inline SVG, no library) | `web/js/charts.js` |
 | Verdict, statistics, agreement charts | `web/js/validation.js` |

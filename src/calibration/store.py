@@ -127,7 +127,13 @@ class RunStore:
             self._runs[run.run_id] = run
             record.index = run.next_index()
             run.add(record)
-        self._persist(run)
+            # Hold the store lock through _persist so a concurrent append cannot
+            # interleave between add() and the write: otherwise the file could
+            # be persisted from a snapshot missing that trial, and a later
+            # reload would lose it.  _persist does not acquire self._lock (it
+            # uses only file-system atomic rename via mkstemp+replace), so this
+            # does not deadlock; it only blocks other threads briefly on I/O.
+            self._persist(run)
         return record
 
     def delete(self, run_id: str) -> None:
