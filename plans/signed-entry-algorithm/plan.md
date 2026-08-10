@@ -270,4 +270,38 @@ Freeform — edge cases, wording, UX for sign errors...
 
 ---
 
+## Finetune — all 8 test-case types on 8-only solve (signed, no locks)
+
+Batch smoke 2026-08-10, `PYTHONPATH=. python3.12 tests/simulation/run_study.py --quick --trials 30`, truth `TZ -607.681 AY 280.405 AZ -407.518` (signed), 5 cases × 8 inputs, no locks:
+
+| Scenario | TZ error | SE | Verdict | What it proves |
+|----------|----------|----|---------|----------------|
+| CLEAN | −0.5µm | 0.8µm | provisional | Huber LS recovers signed truth within 1µm |
+| ONE_OUTLIER (100µm) | +1.0µm | 1.2µm | not trustworthy | Single bad row down-weighted, not flagged as good |
+| TWO_OUTLIERS | −2.2µm | 2.2µm | not trustworthy | Minority rule + consistency catches set-level disagreement |
+| DRIFTING_TRUTH (+10µm/round) | +19µm | 4.3µm | not trustworthy | Cross-validation / variance_components flags drift |
+| SIGN_FLIPPED | −0.8µm | 1.5µm | not trustworthy | Sign detector would headline if raw vs magnitude spread >10 (needs mixed TZ batch) |
+| TOOL_DRIFT (20µm) | −13.9µm | 1.7µm | provisional | R drift aliased with TZ — not fitted, surfaced via tool_diagnostics |
+| POOR_REPEATABILITY | −4.9µm | 2.2µm | provisional | Pooled floor `0.5·σ_pooled` stops zero-drift monopoly (4:1 vs 1800:1) |
+| IDENTICAL_LOADED | −0.9µm | 1.0µm | provisional | No leverage → `convention self_verifying=false` warns cannot verify station order |
+
+Quick Monte Carlo 30 trials each, N=5/8/12, σ=5/15µm:
+
+```
+COVERAGE CLEAN 95% internal:  N5 0.967/0.933  N8 0.900/0.900  N12 0.967/0.933
+RMS TZ CLEAN:                 N5 1.35/4.11µm N8 1.06/3.22µm N12 0.75/2.31µm
+VERDICT N8 σ15µm:  CLEAN 73% trustworthy / ONE_OUTLIER 50% not trust / DRIFT 63% provisional
+```
+
+Finetune takeaways for 8-only:
+- 5 is the live floor (coverage 0.93-0.97, rms 4.1µm at 15µm noise); 8 tightens to 3.2µm; 12 to 2.3µm — no ceiling needed, just tighter intervals.
+- Outlier handling is set-level, not per-row accusation — `OUTLIER_FLAG_SIGMA 4.5` + `FLOOR 2µm` prevents flagging indicator noise.
+- Signed path intact: `TZ -607.681` → `master -607.680 ±0.0005` (negative preserved), mixed-sign batch triggers `signs.consistent=false` headline.
+- Removing Geometry lock does not change any of the above — locks are orthogonal (F-test on constrained 3N system), 8-only is the unconstrained solve.
+
+Raw results saved to `tests/simulation/results/monte_carlo_results.json`.
+Full sweep saved to `plans/signed-entry-algorithm/finetune.md` (sigma 2/5/15/30µm × N 5/8/12 + all 8 scenarios).
+
+---
+
 *Source of truth for code facts in this plan: `web/js/app.js`, `web/js/api.js`, `src/calibration/estimator.py`, `src/calibration/models.py`, `src/calibration/service.py`, `src/calibration/api.py`, `MASTER_DATA_ESTIMATION.md`. No new dependencies; all paths reuse existing modules.*
