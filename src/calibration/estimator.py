@@ -452,6 +452,23 @@ CONDITION_LIMIT = 1e8
 #: honestly claim to have checked the setup, and says so instead of implying it.
 CONVENTION_LEVERAGE_MIN = 4.0
 
+#: SSR ratio below which the flipped-differential model is preferred.
+#:
+#: A true sign flip (A2 and B1 swapped) inverts the differential mode d -> -d.
+#: Refitting with that inversion and comparing weighted SSR tells whether the
+#: flipped geometry explains the data better: ratio = SSR_flipped / SSR_normal.
+#: Under the correct sign the ratio is ~1.0; under a true flip it collapses to
+#: <<1 (measured 0.15-0.35 on swapped sets with leverage >=4). 0.6 is conservative:
+#: it flags clear flips without tripping on noise (clean sets measured 0.85-1.15).
+DUAL_FIT_SSR_RATIO_THRESHOLD = 0.6
+
+#: Correlation threshold for the differential-sign tell.
+#:
+#: When differential d = (B1-A2)/2 is inverted, loaded AZ and observed d
+#: anti-correlate near -1 (normal geometry correlates near +1).  -0.85 separates
+#: the two populations with margin: clean r ~ +0.8 to +0.99, flipped r ~ -0.99.
+DUAL_FIT_CORRELATION_THRESHOLD = -0.85
+
 #: How much bigger the raw spread of an axis's loaded values must be than the
 #: spread of their magnitudes before a mixed sign is called a keying mistake.
 #:
@@ -985,6 +1002,147 @@ def _convention_leverage(
         "detectable": detectable,
         "note": note,
         "blocked_by_signs": False,
+    }
+
+
+def _dual_fit_sign_gate(
+    usable: Sequence[Tuple[int, Any, Any, Dict[str, float]]],
+    targets: Sequence[float],
+    sigmas: Sequence[float],
+    labels: Sequence[Tuple[int, str]],
+    locked_values: Dict[str, float],
+    convention: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Dual-fit detector for an inverted differential mode (swapped A2/B1).
+
+    Rebuilds targets with d -> -d (swap A2/B1) and refits. If the flipped model
+    fits substantially better (SSR_flipped / SSR_normal < threshold) or the
+    correlation between loaded AZ and differential is strongly negative, the
+    differential sign is suspected to be inverted.
+
+    Gated exactly like the leverage check: only assessed when leverage >=
+    CONVENTION_LEVERAGE_MIN and not blocked_by_signs. Otherwise the inversion
+    is invisible and the check must not manufacture a failure out of noise.
+
+    Returns a dict with pass/assessed/flagged and the measured statistics.
+    """
+    blocked = bool(convention.get("blocked_by_signs", False))
+    leverage = float(convention.get("leverage_ratio", 0.0))
+
+    if blocked:
+        return {
+            "assessed": False,
+            "flagged": False,
+            "ssr_ratio": None,
+            "correlation": None,
+            "ssr_normal": None,
+            "ssr_flipped": None,
+            "note": "not assessed: sign disagreement inflates leverage, fix signs first",
+        }
+    if leverage < CONVENTION_LEVERAGE_MIN:
+        return {
+            "assessed": False,
+            "flagged": False,
+            "ssr_ratio": None,
+            "correlation": None,
+            "ssr_normal": None,
+            "ssr_flipped": None,
+            "note": "not assessed: insufficient loaded spread to test differential sign (need >=4x noise)",
+        }
+    if "AZ" in locked_values:
+        return {
+            "assessed": False,
+            "flagged": False,
+            "ssr_ratio": None,
+            "correlation": None,
+            "ssr_normal": None,
+            "ssr_flipped": None,
+            "note": "not assessed: AZ is locked, so differential sign has no fitted parameter to test",
+        }
+
+    # Correlation between loaded AZ and differential d = (B1-A2)/2.
+    try:
+        loaded_vals = [float(loaded["AZ"]) for _, _, _, loaded in usable]
+        diffs = [float(modes.differential) for _, _, modes, _ in usable]
+        corr = _correlation(loaded_vals, diffs)
+    except Exception:
+        corr = None
+
+    # Build flipped targets: for AZ rows, target_flipped = 2*loaded_AZ - target_normal.
+    pos_to_loaded_az: Dict[int, float] = {}
+    for position, _, _, loaded in usable:
+        pos_to_loaded_az[position] = float(loaded["AZ"])
+    flipped_targets: List[float] = []
+    for idx, (position, name) in enumerate(labels):
+        if name == "AZ":
+            flipped_targets.append(2.0 * pos_to_loaded_az[position] - float(targets[idx]))
+        else:
+            flipped_targets.append(float(targets[idx]))
+
+    # Rebuild design rows (H is identity-diagonal, so reconstruction is exact).
+    rows: List[List[float]] = []
+    for _, name in labels:
+        row = [0.0, 0.0, 0.0]
+        row[PARAMETERS.index(name)] = 1.0
+        rows.append(row)
+
+    try:
+        normal_fit = _fit_modes(rows, list(targets), list(sigmas), list(labels), dict(locked_values))
+        flipped_fit = _fit_modes(rows, flipped_targets, list(sigmas), list(labels), dict(locked_values))
+    except Exception:
+        return {
+            "assessed": False,
+            "flagged": False,
+            "ssr_ratio": None,
+            "correlation": corr,
+            "ssr_normal": None,
+            "ssr_flipped": None,
+            "note": "not assessed: fit failed under flipped model",
+        }
+
+    ssr_n = float(normal_fit.weighted_ssr_all)
+    ssr_f = float(flipped_fit.weighted_ssr_all)
+    # Guard against division by near-zero on exact fits (duplicate rounds etc).
+    # When the normal fit is exact (SSR ~0), the ratio is not defined and would
+    # serialize as Infinity, which is not valid JSON (see TestNonFinite...).
+    # In that regime both models are exact to roundoff, so there is no
+    # discriminating signal and the check should not flag.
+    if ssr_n <= _F_TEST_SSR_FLOOR and ssr_f <= _F_TEST_SSR_FLOOR:
+        ratio: Optional[float] = 1.0
+    elif ssr_n <= _F_TEST_SSR_FLOOR:
+        ratio = None  # exact fit: ratio undefined, do not flag, avoid inf in JSON
+    else:
+        ratio = ssr_f / ssr_n
+
+    flagged_by_ssr = ratio is not None and ratio < DUAL_FIT_SSR_RATIO_THRESHOLD
+    flagged_by_corr = corr is not None and corr < DUAL_FIT_CORRELATION_THRESHOLD
+    flagged = bool(flagged_by_ssr or flagged_by_corr)
+
+    if flagged:
+        reasons: List[str] = []
+        if flagged_by_ssr and ratio is not None:
+            reasons.append(f"flipped model fits {1.0/max(ratio,1e-9):.1f}x better (SSR ratio {ratio:.2f} < {DUAL_FIT_SSR_RATIO_THRESHOLD})")
+        if flagged_by_corr:
+            reasons.append(f"loaded AZ anti-correlates with differential (r={corr:.2f} < {DUAL_FIT_CORRELATION_THRESHOLD})")
+        note = "Differential sign suspected inverted (A2/B1 swapped): " + "; ".join(reasons) + ". Check that A2 was taken at -90 deg and B1 at +90 deg and not the reverse."
+    else:
+        if ratio is None:
+            note = f"differential sign OK (exact fit, SSR ~0, r={corr:.2f})" if corr is not None else "differential sign OK (exact fit, SSR ~0)"
+        else:
+            note = (
+                f"differential sign OK (SSR ratio {ratio:.2f} >= {DUAL_FIT_SSR_RATIO_THRESHOLD}"
+                + (f", r={corr:.2f}" if corr is not None else "")
+                + ")"
+            )
+
+    return {
+        "assessed": True,
+        "flagged": flagged,
+        "ssr_ratio": ratio,
+        "correlation": corr,
+        "ssr_normal": ssr_n,
+        "ssr_flipped": ssr_f,
+        "note": note,
     }
 
 
@@ -1788,6 +1946,11 @@ def estimate_master_data(
             "with every check still passing. Vary the loaded values between rounds "
             "to make that mistake visible."
         )
+    # Dual-fit sign gate: only meaningful when leverage is sufficient and signs
+    # are not already broken (see gating inside the helper).
+    dual_fit = _dual_fit_sign_gate(usable, targets, sigmas, labels, locked_values, convention)
+    if dual_fit.get("assessed") and dual_fit.get("flagged"):
+        notes.append(dual_fit["note"])
     if floored_axes:
         listed = ", ".join(floored_axes)
         notes.append(
@@ -1851,6 +2014,7 @@ def estimate_master_data(
                 sign_check,
                 lock_diagnostics,
                 lock_f_test,
+                dual_fit,
             ),
             "signs": sign_check,
             "consistency": consistency,
@@ -1858,6 +2022,7 @@ def estimate_master_data(
             "cross_validation": cross_validation,
             "prediction": prediction,
             "convention": convention,
+            "dual_fit_sign": dual_fit,
             "uncertainty_floor": {
                 "floored": bool(floored_axes),
                 "floor_um": min(
@@ -2922,6 +3087,7 @@ def _verdict(
     signs: Dict[str, Any],
     lock_diagnostics: Optional[Dict[str, Dict[str, Any]]] = None,
     lock_f_test: Optional[Dict[str, Any]] = None,
+    dual_fit: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """One plain-language answer to "can I trust this?", with the reasons.
 
@@ -2946,6 +3112,7 @@ def _verdict(
         name for name, entry in locks.items() if entry.get("agrees") is False
     )
     joint = lock_f_test or {}
+    dual = dual_fit or {}
 
     checks: List[Dict[str, Any]] = [
         {
@@ -3030,6 +3197,24 @@ def _verdict(
             "detail": convention["note"],
             "statistic": (
                 f"loaded spread = {convention['leverage_ratio']:.1f}x noise"
+            ),
+        },
+        {
+            # Dual-fit: d -> -d (swap A2/B1). Only assessed when there is
+            # enough leverage to see the flip and signs are not already broken.
+            # See DUAL_FIT_SSR_RATIO_THRESHOLD and CONVENTION_LEVERAGE_MIN.
+            "name": "Differential sign not inverted",
+            "pass": not dual.get("flagged", False),
+            "assessed": bool(dual.get("assessed", False)),
+            "detail": dual.get("note", "differential sign test not assessed: insufficient leverage"),
+            "statistic": (
+                f"SSR ratio {dual['ssr_ratio']:.2f}, r={dual['correlation']:.2f}"
+                if dual.get("assessed") and dual.get("ssr_ratio") is not None and dual.get("correlation") is not None
+                else f"SSR ratio {dual['ssr_ratio']:.2f}"
+                if dual.get("assessed") and dual.get("ssr_ratio") is not None
+                else f"r={dual['correlation']:.2f}"
+                if dual.get("assessed") and dual.get("correlation") is not None
+                else "not assessed"
             ),
         },
         {
@@ -3205,6 +3390,23 @@ def _verdict(
         detail = (
             "The readings do not support a confident answer. "
             + " ".join(f"{check['name']}: {check['detail']}." for check in failed[:3])
+        )
+
+    # A) Leverage gate promotion: never trustworthy without self-verifying geometry,
+    # even if every other check somehow passed. Respect blocked_by_signs (sign
+    # disagreement already owns the headline and grade).
+    if (
+        not convention.get("self_verifying")
+        and not convention.get("blocked_by_signs")
+        and grade == "trustworthy"
+    ):
+        grade = "provisional"
+        headline = "Usable, with one reservation: convention self-checkable"
+        detail = (
+            f"{convention['note']} The fitted values are still the best estimate "
+            f"from what was entered, but without varied loaded values the tool "
+            f"cannot verify the station convention, so the answer is capped at "
+            f"provisional."
         )
 
     return {
