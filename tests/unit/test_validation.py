@@ -187,13 +187,24 @@ class TestConsistency(unittest.TestCase):
             places=12,
         )
 
-    def test_the_external_error_is_the_internal_one_times_the_birge_ratio(self):
+    def test_the_birge_inflation_is_carried_by_the_internal_error_already(self):
+        """The inflation is applied ONCE, in the covariance.
+
+        This test used to assert external == internal * inflation, which was the
+        double count: `_fit_modes` already scales the covariance by reduced
+        chi-square, so multiplying by birge = sqrt(reduced) again raised the same
+        disagreement to the power 1.5 (5.9x on top of a bar that had already
+        absorbed the factor).  The reported factor is still surfaced, because the
+        UI names it and the operator is owed the number -- it is now the factor the
+        internal bar already carries rather than an extra one applied on top.
+        """
         estimate = estimate_master_data(build(REPORTED_ROWS))
-        inflation = estimate.validation["consistency"]["inflation"]
+        consistency = estimate.validation["consistency"]
+        self.assertGreater(consistency["inflation"], 1.0)
         for name in PARAMETERS:
             self.assertAlmostEqual(
                 estimate.standard_error_external[name],
-                estimate.standard_error[name] * inflation,
+                estimate.standard_error[name],
                 places=12,
             )
 
@@ -213,14 +224,26 @@ class TestConsistency(unittest.TestCase):
             self.assertLessEqual(low, estimate.master[name])
             self.assertGreaterEqual(high, estimate.master[name])
 
-    def test_the_external_interval_is_wider_than_the_internal_one(self):
-        estimate = estimate_master_data(build(REPORTED_ROWS))
-        for name in PARAMETERS:
-            internal = estimate.interval95[name]
-            external = estimate.interval95_external[name]
-            self.assertGreater(
-                external[1] - external[0], internal[1] - internal[0]
-            )
+    def test_the_external_interval_is_never_narrower_than_the_internal_one(self):
+        """Never narrower, on any data -- the operator is told to decide on it.
+
+        Asserted as ">=" rather than ">" because the inflation now lives in the
+        covariance, so on a disagreeing set the two intervals coincide instead of
+        the external one being a second multiple of the first.  The direction is
+        what matters and it is the one that was actually broken: both intervals used
+        to be formed on DIFFERENT dof (effective for internal, the fit's 3N-3 for
+        external), so the figure labelled "widened for disagreement" came out 21%
+        TIGHTER than the internal one whenever the inflation was about 1.0.
+        """
+        for rows in (REPORTED_ROWS, consistent_rows()):
+            estimate = estimate_master_data(build(rows))
+            for name in PARAMETERS:
+                internal = estimate.interval95[name]
+                external = estimate.interval95_external[name]
+                self.assertGreaterEqual(
+                    external[1] - external[0],
+                    (internal[1] - internal[0]) - 1e-15,
+                )
 
     def test_a_locked_axis_keeps_a_point_interval_when_inflated(self):
         estimate = estimate_master_data(

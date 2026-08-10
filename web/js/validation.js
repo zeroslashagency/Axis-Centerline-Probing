@@ -210,7 +210,7 @@ export function statisticsPanel(estimate) {
             'Next round should read',
             um(prediction.half_width?.TZ),
             'border-white/10',
-            line('process scatter', um(prediction.residual_sigma)) +
+            line('process scatter', um(prediction.reading_sigma)) +
                 line('TZ band', `&plusmn;${um(prediction.half_width?.TZ)}`) +
                 line('AZ band', `&plusmn;${um(prediction.half_width?.AZ)}`),
             'A prediction interval, not a confidence interval. The confidence interval says how ' +
@@ -279,7 +279,18 @@ export function agreementChart(estimate) {
     });
     if (!all.length) return '';
 
-    const envelope = Number(agreement.envelope || 0) * 1000;
+    // Floor the envelope at the backend's own noise floor (SIGMA_FLOOR = 0.001 mm),
+    // expressed here in microns because this whole chart works in microns. The
+    // reported repeatability is 0 whenever the zero station repeats exactly --
+    // B2 == A1, which happens on a good setup and on any reading keyed to three
+    // decimals. Without the floor the band collapses to zero width and the
+    // "outside" test below degenerates to |deviation| > 0, painting every point
+    // red on the best data the tool can receive. At the floor the +/-2 sigma band
+    // is 2 microns wide, which is one division on the indicator: the smallest
+    // disagreement the instrument can honestly resolve.
+    const ENVELOPE_FLOOR_UM = 1;
+    const reported = Number(agreement.envelope || 0) * 1000;
+    const envelope = Math.max(Number.isFinite(reported) ? reported : 0, ENVELOPE_FLOOR_UM);
     const extent = Math.max(Math.max(...all.map(Math.abs)), envelope * 2, 2) * 1.2;
 
     const width = 640;
@@ -352,7 +363,8 @@ export function agreementChart(estimate) {
     <figcaption>
         <span class="chart-title">Do the rounds agree with the answer</span>
         <span class="chart-subtitle">
-            each round's own value, microns from the fit &middot; green band is measurement noise
+            each round's own value, microns from the fit &middot; green band is measurement noise,
+            never narrower than the indicator can read
         </span>
     </figcaption>
     <svg viewBox="0 0 ${width} ${height}" class="chart-svg" role="img"
@@ -369,7 +381,8 @@ export function agreementChart(estimate) {
     </svg>
     <p class="chart-foot">
         Every point is one round's independent opinion of that parameter. Inside the green band the
-        rounds agree to within their own repeatability (&plusmn;2&sigma; = ${um(agreement.envelope * 2)}).
+        rounds agree to within their own repeatability, or to within one division of the indicator
+        when they repeat better than it can read (&plusmn;2&sigma; = ${um((2 * envelope) / 1000)}).
         Red points sit outside it, which means the disagreement is real and not noise.
     </p>
 </figure>`;

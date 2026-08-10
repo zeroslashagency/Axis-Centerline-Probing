@@ -52,8 +52,18 @@ def _configure_cors(app: Flask) -> None:
         ])
 
 
+#: Largest request body we will read, in bytes.  /estimate is unauthenticated and
+#: accepts a list of test cases whose cross-validation cost grows with the square
+#: of the list length, so an oversized body is not just memory -- it is CPU that
+#: runs past the 30s function limit in vercel.json.  256 KiB is far more than a
+#: real batch needs (a 30-round set is a few KiB) while keeping a single request
+#: cheap to reject.  Flask answers anything larger with 413 before the route runs.
+MAX_REQUEST_BYTES = 256 * 1024
+
+
 def create_app() -> Flask:
     app = Flask(__name__, static_folder=None)
+    app.config["MAX_CONTENT_LENGTH"] = MAX_REQUEST_BYTES
     _configure_cors(app)
 
     # Where run history is written.  Overridable because serverless platforms
@@ -84,6 +94,15 @@ def create_app() -> Flask:
     def not_found(_error):
         return jsonify({"error": "not found"}), 404
 
+    @app.errorhandler(413)
+    def too_large(_error):
+        # Werkzeug's default 413 body is HTML; the UI parses every API response
+        # as JSON, so answer in the same shape as every other error.
+        return jsonify({
+            "error": "request body too large",
+            "fields": {"body": f"must be under {MAX_REQUEST_BYTES // 1024} KiB"},
+        }), 413
+
     return app
 
 
@@ -96,4 +115,7 @@ if __name__ == "__main__":
     print("  Rotary Centerline Calibrator")
     print(f"  Open http://localhost:{port}/")
     print("=" * 62)
-    app.run(host="127.0.0.1", port=port, debug=True)
+    # Off by default: the Werkzeug debugger is a remote shell for anyone who can
+    # reach it, and the host above is easy to change to 0.0.0.0 in a hurry.
+    debug = os.environ.get("CALIBRATION_DEBUG", "").lower() in ("1", "true", "yes")
+    app.run(host="127.0.0.1", port=port, debug=debug)

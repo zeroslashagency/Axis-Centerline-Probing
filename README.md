@@ -7,6 +7,11 @@ Enter five or more test cases. Each row is eight numbers: the master data loaded
 in the control, the tool input, and the four indicator readings that came back.
 One button fits all rows at once.
 
+Key or paste values as plain ASCII with a full stop decimal separator. The
+entry cells repair the common variants copied from a control screen or a
+spreadsheet — comma decimals, a unicode minus sign, a leading plus, trailing
+units — but plain ASCII with a full stop is what the control itself expects.
+
 ```
 Loaded master data (TZ, AY, AZ)  +  Tool input (R)
                     +
@@ -59,8 +64,11 @@ Full derivation, including the failure modes that shaped it, is in
 
 Three is the algebraic minimum for three unknowns, but a fit with no spare
 information cannot separate real geometry from measurement scatter and cannot
-identify a bad row. Five is where every safeguard is live. There is no upper
-limit; more rounds tighten the intervals.
+identify a bad row. Five is where every safeguard is live. More rounds keep
+tightening the intervals, and there is no practical limit for real shop use,
+but the endpoint does enforce a hard ceiling of 200 test cases, because the
+cross-validation in the fit is quadratic in round count and the endpoint is
+unauthenticated.
 
 ### Flagging a bad row takes three gates
 
@@ -95,9 +103,9 @@ deployment should not be public use Vercel's Deployment Protection.
 ## Tests
 
 ```bash
-PYTHONPATH=. python3 -m unittest discover -s tests   # 128 tests
-node tests/integration/test_calibrator_ui.mjs        # 81 checks, needs the server
-node tests/integration/visual_check.mjs              # 50 checks, needs headless Chrome
+PYTHONPATH=. python3 -m unittest discover -s tests   # 285 tests as of this writing, grows over time
+node tests/integration/test_calibrator_ui.mjs        # 258 checks as of this writing, needs the server
+node tests/integration/visual_check.mjs              # 139 checks as of this writing, needs headless Chrome
 ```
 
 The UI tests load the real front-end modules into a DOM stub built from the

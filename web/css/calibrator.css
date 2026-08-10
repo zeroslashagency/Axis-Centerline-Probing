@@ -92,13 +92,20 @@
 
 /* Visible keyboard focus. Operators work with gloves on trackpads; several
  * tab through the form. Removing the outline without a replacement fails
- * WCAG 2.4.7, so every interactive element gets a clear focus ring. */
+ * WCAG 2.4.7, so every interactive element gets a clear focus ring.
+ *
+ * `!important` is load-bearing, not laziness: every input class string in the
+ * markup ends with Tailwind's `focus:outline-none`, which lands in a later
+ * stylesheet (the CDN build) and won a plain cascade fight here. The ring was
+ * still being *drawn* -- 2px solid, at transparent -- so it looked present in
+ * the source and was invisible on screen. Do not remove the !important without
+ * first stripping focus:outline-none from every input in index.html. */
 button:focus-visible,
 a:focus-visible,
 input:focus-visible,
 select:focus-visible {
-    outline: 2px solid rgba(52, 211, 153, 0.9);
-    outline-offset: 2px;
+    outline: 2px solid rgba(52, 211, 153, 0.9) !important;
+    outline-offset: 2px !important;
 }
 
 /* ---------- inputs ---------- */
@@ -117,10 +124,16 @@ select:focus-visible {
                 background-color 300ms var(--ease-out-expo);
 }
 
+/* Mouse focus gets the border tint only; the outline is dropped there because a
+ * pointer user already knows where they clicked. Scoped to :not(:focus-visible)
+ * so this rule cannot take the keyboard ring back off again. */
 .field:focus {
-    outline: none;
     border-color: rgba(52, 211, 153, 0.5);
     background: rgba(255, 255, 255, 0.08);
+}
+
+.field:focus:not(:focus-visible) {
+    outline: none;
 }
 
 /* A field the server rejected. Paired with aria-invalid and a text message,
@@ -133,20 +146,31 @@ select:focus-visible {
 .field::placeholder { color: rgba(255, 255, 255, 0.2); }
 
 /* Spinners are a liability on a numeric shop-floor form: a stray scroll or
- * arrow key silently changes a recorded measurement. */
-.field[type="number"]::-webkit-inner-spin-button,
-.field[type="number"]::-webkit-outer-spin-button {
+ * arrow key silently changes a recorded measurement.
+ *
+ * Deliberately matched on the element and not on `.field`: only the two run
+ * text boxes carry that class. Every number input on the page is built in JS
+ * from one of four separate Tailwind class strings -- the entry rows, the
+ * geometry locks, the adjust panel and the toolkit -- so a class-scoped rule
+ * covered none of them and all 58 inputs kept their arrows. Keep this generic;
+ * a new panel with a fifth class string must be covered without an edit here. */
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
     -webkit-appearance: none;
     margin: 0;
 }
-.field[type="number"] { -moz-appearance: textfield; appearance: textfield; }
+input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 
+/* 0.6 alpha, not the 0.4 this started at: composited over the opaque panel
+ * (--panel #0a0a0a) 0.4 gives 3.77:1 and fails WCAG 1.4.3, which wants 4.5:1
+ * for normal text. 0.6 composites to #9d9d9d for 7.3:1. These labels name the
+ * value below them, so they are not decorative and the threshold applies. */
 .field-label {
     display: block;
     font-size: 0.6875rem;
     text-transform: uppercase;
     letter-spacing: 0.12em;
-    color: rgba(255, 255, 255, 0.4);
+    color: rgba(255, 255, 255, 0.6);
     margin-bottom: 0.375rem;
 }
 
@@ -189,6 +213,34 @@ select:focus-visible {
 
 .row-pass { background: rgba(16, 185, 129, 0.04); }
 .row-fail { background: rgba(248, 113, 113, 0.03); }
+
+/* The entry table has no row cap, so past a screenful the eight column headers
+ * scrolled away and left the operator keying measurements into unlabelled
+ * numeric columns. Sticky rather than a fixed clone: the <thead> shares the
+ * scroller with the <tbody>, so top-only sticky pinning still tracks the
+ * columns sideways. The opaque panel colour is required -- rows would otherwise
+ * show through the header as they pass under it.
+ *
+ * The max-height is load-bearing, not cosmetic. The wrapper carries Tailwind's
+ * .overflow-x-auto, and a computed overflow-x of auto forces overflow-y from
+ * visible to auto too -- so the wrapper, NOT the viewport, is the scrollport
+ * that top:0 resolves against. Measured in Chrome with 20 rows: without a
+ * height cap that wrapper had scrollHeight - clientHeight == 0, no vertical
+ * room, and the header scrolled away with the page exactly as before while
+ * still reporting position:sticky. Capping the wrapper gives the scrollport the
+ * vertical extent the pin needs. Keep overflow on both axes on this one element
+ * so the sideways tracking above still holds. */
+#entry-table-scroll {
+    max-height: 70vh;
+    overflow: auto;
+}
+
+#entry-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--panel);
+}
 
 /* ---------- deviation bars ---------- */
 

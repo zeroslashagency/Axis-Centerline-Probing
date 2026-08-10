@@ -13,15 +13,17 @@ API concurrently would otherwise corrupt the trial list mid-append.
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
+import tempfile
 import threading
 import uuid
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
-from src.calibration.models import CalibrationRun, ValidationError
+from src.calibration.models import CalibrationRun, TrialRecord, ValidationError
 
 __all__ = ["RunStore", "new_run_id"]
 
@@ -37,9 +39,17 @@ def new_run_id() -> str:
 class RunStore:
     """In-memory run registry with optional write-through JSON persistence.
 
-    `capacity` bounds memory: the oldest run is evicted once the limit is hit,
-    so a long-lived server cannot grow without end.  Persisted runs stay on
-    disk after eviction and are reloaded on demand.
+    `capacity` bounds MEMORY only: the oldest run is evicted from the cache once
+    the limit is hit, and a run reloaded from disk is subject to the same bound,
+    so a long-lived server's resident set cannot grow without end.
+
+    It deliberately does NOT bound DISK.  Eviction leaves the JSON file in place
+    and `get` reloads it on demand, so an operator can still open a calibration
+    recorded weeks ago; deleting a finished calibration record to satisfy a cache
+    limit would be a worse failure than the disk cost of keeping it.  The
+    consequence is that the run directory grows without limit and is the
+    deployment's responsibility to age out -- on Vercel it is /tmp and vanishes
+    with the instance, and `delete` removes a run's file when an operator asks.
     """
 
     def __init__(self, directory: Optional[str] = None, capacity: int = 200):
@@ -92,12 +102,33 @@ class RunStore:
             )
         with self._lock:
             self._runs[restored.run_id] = restored
+            # Caching a reloaded run must respect the same bound as creating one,
+            # or repeatedly opening old runs walks the cache past `capacity`.
+            self._evict_if_needed()
         return restored
 
     def save(self, run: CalibrationRun) -> None:
         with self._lock:
             self._runs[run.run_id] = run
         self._persist(run)
+
+    def append_trial(self, run: CalibrationRun, record: TrialRecord) -> TrialRecord:
+        """Number a trial and append it under one lock.
+
+        The caller must NOT set `record.index`; this method assigns it.  Reading
+        `next_index()` in the service and appending afterwards left a window in
+        which two concurrent adds to the same run were handed the same number,
+        and `_position_of` returns the first match -- so a later edit or delete
+        would have silently hit the wrong round.  Allocating and appending here
+        closes the window, because this store already owns the lock that every
+        other mutation goes through.
+        """
+        with self._lock:
+            self._runs[run.run_id] = run
+            record.index = run.next_index()
+            run.add(record)
+        self._persist(run)
+        return record
 
     def delete(self, run_id: str) -> None:
         with self._lock:
@@ -143,17 +174,47 @@ class RunStore:
             return
         payload = json.dumps(run.to_dict(), indent=2)
         # Write to a temp file then rename, so a crash mid-write cannot leave a
-        # truncated run file behind.
-        temp = f"{path}.tmp"
+        # truncated run file behind.  The temp name must be unique per WRITE, not
+        # per run: two threads saving the same run once shared one `<path>.tmp`,
+        # and whichever lost the race found its file already renamed away and
+        # failed with ENOENT.  mkstemp in the destination directory keeps the
+        # rename on one filesystem, which is what makes os.replace atomic.
+        directory = os.path.dirname(path)
+        temp = None
         try:
-            with open(temp, "w", encoding="utf-8") as handle:
+            handle_fd, temp = tempfile.mkstemp(
+                dir=directory, prefix=f"{os.path.basename(path)}.", suffix=".tmp"
+            )
+            with os.fdopen(handle_fd, "w", encoding="utf-8") as handle:
                 handle.write(payload)
             os.replace(temp, path)
+            temp = None
         except OSError as exc:
             # A read-only filesystem must not turn a successful calculation into
             # an HTTP 500.  The run stays in memory and the request succeeds.
             log.warning("could not persist run %s: %s", run.run_id, exc)
-            self._directory = None
+            # Only give up on the directory for errors that mean it is genuinely
+            # unusable -- read-only mount, no permission, or the directory itself
+            # gone.  A transient failure (a lost rename race, a full disk, too
+            # many open files) used to disable persistence for the life of the
+            # process, so one collision silently stopped recording every later
+            # run.  Those get retried on the next save instead.
+            if exc.errno in (errno.EROFS, errno.EACCES, errno.EPERM) or (
+                exc.errno == errno.ENOENT and not os.path.isdir(directory)
+            ):
+                log.warning(
+                    "run persistence disabled: %s is unusable (%s). "
+                    "Runs will be kept in memory only.",
+                    directory,
+                    exc,
+                )
+                self._directory = None
+        finally:
+            if temp is not None and os.path.exists(temp):
+                try:
+                    os.remove(temp)
+                except OSError:
+                    pass  # Nothing useful to do; the run is safe in memory.
 
     def _load(self, run_id: str) -> Optional[CalibrationRun]:
         path = self._path_for(run_id)
@@ -211,6 +272,8 @@ class RunStore:
         return run
 
     def _evict_if_needed(self) -> None:
+        """Drop the oldest cached runs.  Their files are left on disk on purpose;
+        see the class docstring.  Callers must already hold the lock."""
         if len(self._runs) <= self._capacity:
             return
         oldest = sorted(self._runs.values(), key=lambda run: run.created_at)

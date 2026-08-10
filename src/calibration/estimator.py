@@ -496,6 +496,16 @@ TOOL_LOCK_TOLERANCE_MM = 0.005
 #: is "out": not "statistically detectable" but "really different".
 LOCK_DISAGREEMENT_SIGMA = 3.0
 
+#: Weighted mean-square below which the free fit counts as exact, so the lock F
+#: test declines to run rather than dividing by roundoff.
+#:
+#: The weights are 1/sigma^2 with sigma in mm, so a residual of one part in a
+#: million of a micron -- far below anything an indicator can resolve -- still
+#: lands above this.  A perfect fit measures ~1e-20 here, twelve orders below the
+#: floor, so the guard separates "no signal" from "small signal" cleanly without
+#: needing to know the sigma that produced it.
+_F_TEST_SSR_FLOOR = 1e-12
+
 #: |rho| beyond which R and the common mode are called correlated, i.e. the tool
 #: geometry is suspected of leaking into TZ.  Paired with a two-sided t test on
 #: the correlation, so this is the effect-size half of the decision.
@@ -519,8 +529,15 @@ def _t_critical(dof: int) -> float:
     smaller = [d for d in _T_TABLE if d < dof]
     if not smaller:
         return _T_TABLE[1]
-    if dof > 60:
-        return 1.96
+    # The table is consulted BEFORE any large-sample shortcut, which is the whole
+    # ordering.  1.96 is the dof -> infinity limit, and t approaches it from ABOVE,
+    # so returning it at a finite dof is anti-conservative rather than merely
+    # approximate.  Taken first, as it used to be, it made dof 60 return 2.000 and
+    # dof 61 return 1.96: one extra round of data bought a 2% narrower interval out
+    # of a step in the lookup, not out of the readings.  Above the last tabulated
+    # dof the plateau at 2.000 stands, which is conservative by the same ~1% as
+    # every other plateau across a table gap (dof 41-59 -> 2.021 against a true
+    # t(59) of 2.001), and leaves the function monotonically non-increasing.
     return _T_TABLE[max(smaller)]
 
 
@@ -605,11 +622,21 @@ def pooled_sigma(drifts: Sequence[float]) -> float:
 
     This is the number the per-round sigmas are floored against, and it is also
     the honest figure to report as "repeatability" for the whole set.
+
+    Floored at SIGMA_FLOOR, and not only for an empty list.  Zero drift is not
+    evidence of zero noise: it means every round's zero station was keyed to the
+    same number, which happens on a good setup and on any reading recorded to
+    three decimals -- the repeat agreed to better than the indicator can read.
+    Returning a literal 0.0 propagated into the round-to-round gates as "no
+    repeatability data", and both of them then stood down on sets whose rounds
+    disagreed by hundreds of microns.
     """
     values = [float(d) for d in drifts]
     if not values:
         return SIGMA_FLOOR
-    return math.sqrt(sum(d * d for d in values) / (2.0 * len(values)))
+    return max(
+        math.sqrt(sum(d * d for d in values) / (2.0 * len(values))), SIGMA_FLOOR
+    )
 
 
 def decompose_readings(
@@ -1675,6 +1702,7 @@ def estimate_master_data(
         master,
         locked_values,
         max_abs_residual,
+        effective_dof,
     )
     components = _variance_components(
         usable, labels, residuals, repeatability, len(fit.free_names)
@@ -1821,6 +1849,8 @@ def estimate_master_data(
                 convention,
                 effective_dof,
                 sign_check,
+                lock_diagnostics,
+                lock_f_test,
             ),
             "signs": sign_check,
             "consistency": consistency,
@@ -1877,16 +1907,34 @@ def _lock_diagnostics(
         else:
             t_stat = None
 
-        agrees = t_stat is None or abs(t_stat) <= LOCK_DISAGREEMENT_SIGMA
-        if agrees:
+        if t_stat is not None:
+            agrees = abs(t_stat) <= LOCK_DISAGREEMENT_SIGMA
             verdict = (
                 "the data agree with this lock"
-                if t_stat is not None
-                else "no spare information to test this lock against"
+                if agrees
+                else f"the data disagree with this lock by {abs(t_stat):.1f} sigma"
             )
         else:
+            # No t statistic, because the free fit reproduced the readings exactly
+            # and its standard error came out at zero.  That used to count as
+            # agreement, which is how a lock 300 microns from what the data said
+            # was reported as "agrees" on a set the tool then graded trustworthy.
+            # With no sigma to judge against, judge the raw difference against
+            # what the instrument can resolve: OUTLIER_FLOOR_MM is two microns,
+            # one division of the indicators used in this procedure, and is
+            # already the threshold below which this module refuses to call any
+            # discrepancy real.
+            agrees = abs(difference) <= OUTLIER_FLOOR_MM
             verdict = (
-                f"the data disagree with this lock by {abs(t_stat):.1f} sigma"
+                "no spare information to test this lock against, but it matches "
+                "the readings to within the indicator resolution"
+                if agrees
+                else (
+                    f"the readings put this axis {abs(difference) * 1000:.1f} "
+                    f"microns from the lock, which is past the indicator "
+                    f"resolution -- the fit has no scatter to test it against, "
+                    f"so this is reported on size alone"
+                )
             )
 
         diagnostics[name] = {
@@ -1900,12 +1948,16 @@ def _lock_diagnostics(
         }
 
         if not agrees:
+            measured = (
+                f"a disagreement of {abs(t_stat):.1f} sigma"
+                if t_stat is not None
+                else f"a disagreement of {abs(difference) * 1000:.1f} microns"
+            )
             notes.append(
                 f"{name} is locked at {locked_at:.4f} but the readings alone put "
-                f"it at {free_value:.4f} +/- {free_error:.4f} -- a disagreement of "
-                f"{abs(t_stat):.1f} sigma. Either the lock is wrong or something "
-                f"in the setup moved. Unlock {name} and re-fit to see what the "
-                f"data want."
+                f"it at {free_value:.4f} +/- {free_error:.4f} -- {measured}. "
+                f"Either the lock is wrong or something in the setup moved. "
+                f"Unlock {name} and re-fit to see what the data want."
             )
 
     return diagnostics
@@ -1943,7 +1995,19 @@ def _lock_f_test(
     ssr_locked = fit.weighted_ssr_all
     denominator = ssr_free / dof_free
 
-    if denominator <= 0:
+    # "Exact" has to mean "indistinguishable from exact", not "== 0.0".  The
+    # weights are 1/sigma^2, so on a synthetic or perfectly repeating set both
+    # SSRs come back at roundoff -- measured at 6e-20 free against 1.2e-19
+    # locked on an 8-round set built from the forward model with the lock at the
+    # CORRECT value.  Neither is zero, so the old `<= 0` test let the ratio
+    # through, and F came out 16.8 against a limit of 9.0: a red verdict on a
+    # lock that was right to every digit, while the per-axis t test on the same
+    # data reported "the data agree with this lock" (difference 0.0).  The
+    # docstring above promises those two cannot contradict.  Comparing against
+    # the SSR the readings would produce at their own declared sigma keeps the
+    # test scale-free: below this there is no fitted signal to divide by, only
+    # the arithmetic's own dust.
+    if denominator <= _F_TEST_SSR_FLOOR:
         return {
             "statistic": None,
             "constraints": q,
@@ -2027,18 +2091,29 @@ def _tool_diagnostics(
     correlation = _correlation(values, commons)
     correlation_t: Optional[float] = None
     correlated = False
+    # A correlation only means anything if R actually moved far enough to read.
+    # Without this precondition a spread of 0.4 microns -- a fifth of one indicator
+    # division, i.e. the same number keyed every round with a single digit of
+    # rounding noise -- produced r = 1.00 and failed the gate, telling the operator
+    # tool geometry was leaking into TZ when the tool had not moved at all. A
+    # quantisation staircase does the same. OUTLIER_FLOOR_MM is the smallest
+    # difference this module will call real anywhere else.
+    resolvable = spread > OUTLIER_FLOOR_MM
     if correlation is not None and abs(correlation) < 1.0:
         count = len(values)
         correlation_t = correlation * math.sqrt(
             (count - 2) / (1.0 - correlation * correlation)
         )
         correlated = (
-            abs(correlation) >= TOOL_CORRELATION_LIMIT
+            resolvable
+            and abs(correlation) >= TOOL_CORRELATION_LIMIT
             and abs(correlation_t) > _t_critical(count - 2)
         )
     elif correlation is not None:
-        # Perfect correlation: R and the common mode moved in lockstep.
-        correlated = True
+        # Perfect correlation: R and the common mode moved in lockstep.  Still only
+        # reportable if the movement was bigger than the indicator can resolve --
+        # r = 1.00 over nothing is arithmetic, not evidence.
+        correlated = resolvable
 
     if exceeding:
         listed = ", ".join(str(p) for p in exceeding)
@@ -2068,6 +2143,11 @@ def _tool_diagnostics(
         "correlation_with_common_mode": correlation,
         "correlation_t": correlation_t,
         "correlated": correlated,
+        # Whether R moved far enough for its correlation to mean anything.  Reported
+        # so the verdict can say "R moved less than the indicator resolves" instead
+        # of quoting an r of +1.00 next to a passing check, which reads as a
+        # contradiction.
+        "spread_resolvable": resolvable,
         "aliased_with": "TZ",
     }
 
@@ -2076,27 +2156,116 @@ def _tool_diagnostics(
 # Validation: can this answer be trusted?
 # --------------------------------------------------------------------------- #
 #: F critical values at 95%, F(numerator dof, denominator dof), for the small
-#: designs this tool sees.  Interpolating a table beats shipping a distribution.
+#: designs this tool sees.  A table beats shipping a distribution.
+#:
+#: Extended to cover every (numerator, denominator) pair this tool actually builds,
+#: because the sparse version it replaced was not merely approximate, it was
+#: catastrophically wrong.  The old fallback took max() over every entry with
+#: num <= numerator and den <= denominator, and that set always contained (1, 2) =
+#: 18.51 -- the largest value in the table.  Enumerated over the shapes
+#: `_variance_components` produces (numerator = count - free parameters,
+#: denominator = count): N=5 -> 5.79, N=6 -> 4.76, N=7 -> 18.51, N=8 -> 3.69,
+#: N=9 through N=13 -> 18.51 every time.  True F(6,9) at 95% is 3.37, so the
+#: reproducibility gate ran 5-8x too permissive on most set sizes -- a set whose
+#: rounds genuinely disagreed had to clear a bar meant for two degrees of freedom.
+#:
+#: Only num <= den is tabulated, which is sufficient: the numerator is
+#: `count - free parameters` and the denominator is `count`, so the numerator can
+#: never exceed the denominator.  The low-numerator columns are kept down to den=2
+#: for the degenerate small-set paths.
+#:
+#: Values are the 95th percentile of the F distribution, the same one-tailed 95%
+#: convention the previous table used -- every entry that existed before is
+#: reproduced here unchanged, which is how the added ones were checked.
 _F_TABLE: Dict[Tuple[int, int], float] = {
-    (1, 2): 18.51, (1, 3): 10.13, (1, 4): 7.71, (1, 5): 6.61, (1, 6): 5.99,
-    (2, 3): 9.55, (2, 4): 6.94, (2, 5): 5.79, (2, 6): 5.14, (2, 8): 4.46,
-    (3, 4): 6.59, (3, 5): 5.41, (3, 6): 4.76, (3, 8): 4.07, (3, 10): 3.71,
-    (4, 5): 5.19, (4, 6): 4.53, (4, 8): 3.84, (4, 10): 3.48, (4, 12): 3.26,
-    (5, 6): 4.39, (5, 8): 3.69, (5, 10): 3.33, (5, 12): 3.11, (5, 15): 2.90,
-    (6, 8): 3.58, (6, 10): 3.22, (6, 12): 3.00, (6, 15): 2.79, (6, 20): 2.60,
-    (8, 10): 3.07, (8, 12): 2.85, (8, 15): 2.64, (8, 20): 2.45, (8, 30): 2.27,
-    (10, 12): 2.75, (10, 15): 2.54, (10, 20): 2.35, (10, 30): 2.16,
-    (12, 15): 2.48, (12, 20): 2.28, (12, 30): 2.09,
-    (15, 20): 2.20, (15, 30): 2.01, (20, 30): 1.93,
+    (1, 2): 18.51, (2, 2): 19.00, (3, 2): 19.16, (4, 2): 19.25, (5, 2): 19.30, (6, 2): 19.33,
+    (1, 3): 10.13, (2, 3): 9.55, (3, 3): 9.28, (4, 3): 9.12, (5, 3): 9.01, (6, 3): 8.94,
+    (1, 4): 7.71, (2, 4): 6.94, (3, 4): 6.59, (4, 4): 6.39, (5, 4): 6.26, (6, 4): 6.16,
+    (1, 5): 6.61, (2, 5): 5.79, (3, 5): 5.41, (4, 5): 5.19, (5, 5): 5.05, (6, 5): 4.95,
+    (1, 6): 5.99, (2, 6): 5.14, (3, 6): 4.76, (4, 6): 4.53, (5, 6): 4.39, (6, 6): 4.28,
+    (1, 7): 5.59, (2, 7): 4.74, (3, 7): 4.35, (4, 7): 4.12, (5, 7): 3.97, (6, 7): 3.87,
+    (7, 7): 3.79,
+    (1, 8): 5.32, (2, 8): 4.46, (3, 8): 4.07, (4, 8): 3.84, (5, 8): 3.69, (6, 8): 3.58,
+    (7, 8): 3.50, (8, 8): 3.44,
+    (1, 9): 5.12, (2, 9): 4.26, (3, 9): 3.86, (4, 9): 3.63, (5, 9): 3.48, (6, 9): 3.37,
+    (7, 9): 3.29, (8, 9): 3.23, (9, 9): 3.18,
+    (1, 10): 4.96, (2, 10): 4.10, (3, 10): 3.71, (4, 10): 3.48, (5, 10): 3.33,
+    (6, 10): 3.22, (7, 10): 3.14, (8, 10): 3.07, (9, 10): 3.02, (10, 10): 2.98,
+    (1, 11): 4.84, (2, 11): 3.98, (3, 11): 3.59, (4, 11): 3.36, (5, 11): 3.20,
+    (6, 11): 3.09, (7, 11): 3.01, (8, 11): 2.95, (9, 11): 2.90, (10, 11): 2.85,
+    (11, 11): 2.82,
+    (1, 12): 4.75, (2, 12): 3.89, (3, 12): 3.49, (4, 12): 3.26, (5, 12): 3.11,
+    (6, 12): 3.00, (7, 12): 2.91, (8, 12): 2.85, (9, 12): 2.80, (10, 12): 2.75,
+    (11, 12): 2.72, (12, 12): 2.69,
+    (1, 13): 4.67, (2, 13): 3.81, (3, 13): 3.41, (4, 13): 3.18, (5, 13): 3.03,
+    (6, 13): 2.92, (7, 13): 2.83, (8, 13): 2.77, (9, 13): 2.71, (10, 13): 2.67,
+    (11, 13): 2.63, (12, 13): 2.60, (13, 13): 2.58,
+    (1, 14): 4.60, (2, 14): 3.74, (3, 14): 3.34, (4, 14): 3.11, (5, 14): 2.96,
+    (6, 14): 2.85, (7, 14): 2.76, (8, 14): 2.70, (9, 14): 2.65, (10, 14): 2.60,
+    (11, 14): 2.57, (12, 14): 2.53, (13, 14): 2.51, (14, 14): 2.48,
+    (1, 15): 4.54, (2, 15): 3.68, (3, 15): 3.29, (4, 15): 3.06, (5, 15): 2.90,
+    (6, 15): 2.79, (7, 15): 2.71, (8, 15): 2.64, (9, 15): 2.59, (10, 15): 2.54,
+    (11, 15): 2.51, (12, 15): 2.48, (13, 15): 2.45, (14, 15): 2.42, (15, 15): 2.40,
+    (1, 16): 4.49, (2, 16): 3.63, (3, 16): 3.24, (4, 16): 3.01, (5, 16): 2.85,
+    (6, 16): 2.74, (7, 16): 2.66, (8, 16): 2.59, (9, 16): 2.54, (10, 16): 2.49,
+    (11, 16): 2.46, (12, 16): 2.42, (13, 16): 2.40, (14, 16): 2.37, (15, 16): 2.35,
+    (16, 16): 2.33,
+    (1, 17): 4.45, (2, 17): 3.59, (3, 17): 3.20, (4, 17): 2.96, (5, 17): 2.81,
+    (6, 17): 2.70, (7, 17): 2.61, (8, 17): 2.55, (9, 17): 2.49, (10, 17): 2.45,
+    (11, 17): 2.41, (12, 17): 2.38, (13, 17): 2.35, (14, 17): 2.33, (15, 17): 2.31,
+    (16, 17): 2.29, (17, 17): 2.27,
+    (1, 18): 4.41, (2, 18): 3.55, (3, 18): 3.16, (4, 18): 2.93, (5, 18): 2.77,
+    (6, 18): 2.66, (7, 18): 2.58, (8, 18): 2.51, (9, 18): 2.46, (10, 18): 2.41,
+    (11, 18): 2.37, (12, 18): 2.34, (13, 18): 2.31, (14, 18): 2.29, (15, 18): 2.27,
+    (16, 18): 2.25, (17, 18): 2.23, (18, 18): 2.22,
+    (1, 19): 4.38, (2, 19): 3.52, (3, 19): 3.13, (4, 19): 2.90, (5, 19): 2.74,
+    (6, 19): 2.63, (7, 19): 2.54, (8, 19): 2.48, (9, 19): 2.42, (10, 19): 2.38,
+    (11, 19): 2.34, (12, 19): 2.31, (13, 19): 2.28, (14, 19): 2.26, (15, 19): 2.23,
+    (16, 19): 2.21, (17, 19): 2.20, (18, 19): 2.18, (19, 19): 2.17,
+    (1, 20): 4.35, (2, 20): 3.49, (3, 20): 3.10, (4, 20): 2.87, (5, 20): 2.71,
+    (6, 20): 2.60, (7, 20): 2.51, (8, 20): 2.45, (9, 20): 2.39, (10, 20): 2.35,
+    (11, 20): 2.31, (12, 20): 2.28, (13, 20): 2.25, (14, 20): 2.22, (15, 20): 2.20,
+    (16, 20): 2.18, (17, 20): 2.17, (18, 20): 2.15, (19, 20): 2.14, (20, 20): 2.12,
+    (1, 24): 4.26, (2, 24): 3.40, (3, 24): 3.01, (4, 24): 2.78, (5, 24): 2.62,
+    (6, 24): 2.51, (7, 24): 2.42, (8, 24): 2.36, (9, 24): 2.30, (10, 24): 2.25,
+    (11, 24): 2.22, (12, 24): 2.18, (13, 24): 2.15, (14, 24): 2.13, (15, 24): 2.11,
+    (16, 24): 2.09, (17, 24): 2.07, (18, 24): 2.05, (19, 24): 2.04, (20, 24): 2.03,
+    (1, 30): 4.17, (2, 30): 3.32, (3, 30): 2.92, (4, 30): 2.69, (5, 30): 2.53,
+    (6, 30): 2.42, (7, 30): 2.33, (8, 30): 2.27, (9, 30): 2.21, (10, 30): 2.16,
+    (11, 30): 2.13, (12, 30): 2.09, (13, 30): 2.06, (14, 30): 2.04, (15, 30): 2.01,
+    (16, 30): 1.99, (17, 30): 1.98, (18, 30): 1.96, (19, 30): 1.95, (20, 30): 1.93,
 }
+
+#: Tabulated denominator dof, ascending, for the clamped neighbour lookup.
+_F_DENOMINATORS: Tuple[int, ...] = tuple(
+    sorted({den for _, den in _F_TABLE})
+)
 
 
 def _f_critical(numerator: int, denominator: int) -> float:
     """95% F critical value, conservative (larger) when the exact pair is absent.
 
-    Rounding UP the critical value makes the consistency test harder to fail, so
-    an operator is never told their rounds disagree on the strength of a table
-    lookup that had to be approximated.
+    Rounding UP the critical value makes the reproducibility test harder to fail,
+    so an operator is never told their rounds disagree on the strength of a table
+    lookup that had to be approximated.  What that must NOT mean is reaching for
+    the largest number in the table: F falls steeply in both arguments, so the
+    (1, 2) corner is 5-8x the true value for the shapes this tool builds, and a
+    gate that permissive is not conservative, it is switched off.
+
+    So the neighbour is taken on each axis separately, and only ever from the
+    bracket the request actually falls in.  F decreases in the denominator, so the
+    nearest tabulated column at or below the request is the smallest column that
+    is still at or above the true value.  Within that column the numerator is
+    bracketed rather than assumed monotone -- it is falling for every column this
+    tool reaches, but at denominator 2 it rises (F(1,2) = 18.51 against F(6,2) =
+    19.33), and taking the max over the bracket is right either way.  The result is
+    conservative by a couple of percent instead of by a factor of five.
+
+    Out-of-range arguments clamp outward: a denominator past the last column (30)
+    takes the 30 column and a numerator past the last row takes that column's
+    largest, both of which err high.  The columns stop at 2 rather than 1, which
+    costs nothing here: the only caller passes the round count as the denominator
+    and that is at least MIN_TEST_CASES.
     """
     if numerator <= 0 or denominator <= 0:
         return float("inf")
@@ -2105,14 +2274,22 @@ def _f_critical(numerator: int, denominator: int) -> float:
     if exact is not None:
         return exact
 
-    candidates = [
-        value
-        for (num, den), value in _F_TABLE.items()
-        if num <= numerator and den <= denominator
+    # Nearest tabulated denominator at or below the request; the smallest column
+    # if the request is below every one of them.
+    columns = [den for den in _F_DENOMINATORS if den <= denominator]
+    column = max(columns) if columns else min(_F_DENOMINATORS)
+
+    numerators = sorted(num for (num, den) in _F_TABLE if den == column)
+    at_or_below = [num for num in numerators if num <= numerator]
+    at_or_above = [num for num in numerators if num >= numerator]
+    # The bracket around the request, clamped to the column's own range at each
+    # end.  Both neighbours are consulted because the numerator direction is not
+    # monotone everywhere; the larger of the two is the conservative answer.
+    bracket = [
+        max(at_or_below) if at_or_below else min(numerators),
+        min(at_or_above) if at_or_above else max(numerators),
     ]
-    if candidates:
-        return max(candidates)
-    return max(_F_TABLE.values())
+    return max(_F_TABLE[(num, column)] for num in bracket)
 
 
 def _consistency(
@@ -2122,6 +2299,7 @@ def _consistency(
     master: Dict[str, float],
     locked_values: Dict[str, float],
     max_abs_residual: float = 0.0,
+    interval_dof: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Reduced chi-square, the Birge ratio, and the externally consistent error.
 
@@ -2158,7 +2336,19 @@ def _consistency(
     low, high = CHI2_ACCEPTABLE
     if reduced is None:
         consistent = True
-        reading = "not enough test cases to judge consistency"
+        # Two different causes reach here, and they need different advice. With
+        # every axis locked there are no free parameters left to fit, so the free
+        # rows carry no spare information no matter how many rounds are added --
+        # reporting "not enough test cases" sent the operator to probe more rounds
+        # that could not possibly help.
+        if len(locked_values) >= len(PARAMETERS):
+            reading = (
+                "every axis is locked, so there is nothing left to fit and the "
+                "scatter cannot be judged: unlock an axis to test it against the "
+                "readings"
+            )
+        else:
+            reading = "not enough test cases to judge consistency"
     elif reduced > high:
         consistent = False
         reading = (
@@ -2186,18 +2376,67 @@ def _consistency(
         consistent = True
         reading = "the scatter matches what the readings' own repeatability predicts"
 
+    # The Birge inflation is applied ONCE, and the covariance is where it lives.
+    #
+    # `_fit_modes` already scales every standard error by `variance_scale`, which is
+    # reduced chi-square times the Huber correction (the a-posteriori covariance:
+    # sigma^2 (H'WH)^-1 rather than the a-priori (H'WH)^-1).  Multiplying by
+    # birge = sqrt(reduced) here as well raised the SAME disagreement to the power
+    # 1.5: on the reported five-round set, reduced chi-square 35.0 gave a birge of
+    # 5.92, and the external error bar came out 5.92x an internal error bar that had
+    # already absorbed the factor -- 833 microns of interval on a set whose rounds
+    # disagree by 250.
+    #
+    # The covariance is the one kept, not this one, and that was settled by
+    # measurement.  Taking the chi-square out of `variance_scale` and leaving the
+    # inflation here restores exactly the defect this repo's oldest regression test
+    # was written for: internal standard error on the reported set drops to 4.3
+    # microns against an RMSE of 82.4, i.e. a standard error 19x tighter than the
+    # residuals it came from, and `test_the_standard_error_is_no_longer_absurdly_
+    # tight` fails. The INTERNAL bar is the one an operator reads off the main
+    # result, so it is the one that has to carry the scatter.
+    #
+    # The CODATA/Birge intent (see BIRGE_INFLATION_THRESHOLD) is unchanged: the
+    # reported uncertainty is still inflated by the external consistency of the data
+    # when the rounds disagree.  It is simply not inflated twice.  `inflation` is
+    # kept in the payload because the UI names the factor and the operator is owed
+    # the number; it is now the factor ALREADY carried by the internal bar rather
+    # than an extra one applied on top.
     inflation = (
         birge if birge is not None and birge > BIRGE_INFLATION_THRESHOLD else 1.0
     )
+    #: The factor still OUTSTANDING at this point, which is 1.0 because the
+    #: covariance already carries it.  Named rather than inlined so the single place
+    #: the inflation is applied stays obvious to the next reader.
+    external_factor = 1.0
 
     external: Dict[str, float] = {}
     interval_external: Dict[str, List[float]] = {}
+    # Formed on the SAME dof as the internal interval, which is the effective dof
+    # and not the fit's row count.  Using the fit's 3N - 3 here made the interval
+    # labelled "widened for disagreement" come out NARROWER than the internal one
+    # whenever the Birge inflation was about 1.0 -- purely from the smaller t
+    # value: at N=5, t(4) = 2.776 against t(12) = 2.179, so the figure the UI tells
+    # the operator to decide on was 21% tighter than the one it was meant to widen.
+    #
     # Floored at one dof for the same reason as the internal interval: an infinite
     # half-width cannot be serialised as JSON, and a very wide interval plus a
     # failed check tells the operator more than a broken response does.
-    t_crit = _t_critical(max(dof, 1))
+    dof_external = interval_dof if interval_dof is not None else dof
+    t_crit = _t_critical(max(dof_external, 1))
     for name in PARAMETERS:
-        err = standard_error[name] * inflation
+        # The externally consistent error IS the internal one now: the inflation is
+        # already in the covariance, so re-applying it here was the double count.
+        # It keeps its own field because the UI and the stored runs read it, and
+        # because it is the figure the operator is told to decide on.
+        #
+        # `inflation` is folded in with a max() rather than a bare multiply as belt
+        # and braces: the UI presents this as the figure to trust ("use this",
+        # "decide on the wider figure"), so it must never come out below the internal
+        # bar.  Since the inflation is already in the covariance the factor here is
+        # 1.0 and the two agree; the max() is what makes that a guarantee rather than
+        # an arithmetic coincidence.
+        err = max(standard_error[name] * external_factor, standard_error[name])
         external[name] = err
         if name in locked_values:
             interval_external[name] = [master[name], master[name]]
@@ -2681,13 +2920,33 @@ def _verdict(
     convention: Dict[str, Any],
     effective_dof: int,
     signs: Dict[str, Any],
+    lock_diagnostics: Optional[Dict[str, Dict[str, Any]]] = None,
+    lock_f_test: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """One plain-language answer to "can I trust this?", with the reasons.
 
     Deliberately conservative: any failing check pulls the grade down.  A tool that
     says "good" while one of its own checks is red is worse than no tool, because
     the operator stops reading the detail.
+
+    `lock_diagnostics` and `lock_f_test` are part of that promise.  Neither used to
+    be passed in at all, so the one situation this tool exists to prevent -- keying
+    a confidently wrong number into a control -- was the one it could not see:
+    three axes locked 300 microns from what the readings said graded "trustworthy",
+    8 of 8, with zero-width intervals, because a locked axis is never fitted and so
+    contributes no scatter for the other checks to notice.
+
+    A check that cannot be assessed reads as "not assessed" and does not count as
+    passed.  The same defect had chi2/dof unavailable (every axis locked leaves no
+    free rows) counting towards "8 of 8", which is how a green headline sat on top
+    of a fit that had tested nothing.
     """
+    locks = lock_diagnostics or {}
+    disagreeing = sorted(
+        name for name, entry in locks.items() if entry.get("agrees") is False
+    )
+    joint = lock_f_test or {}
+
     checks: List[Dict[str, Any]] = [
         {
             # Listed first on purpose.  A flipped sign fails five of the checks
@@ -2705,37 +2964,48 @@ def _verdict(
         {
             "name": "Scatter matches repeatability",
             "pass": bool(consistency["consistent"]),
+            # Unavailable is not the same as satisfied.  With every axis locked there
+            # are no free rows, so chi2/dof cannot be formed at all -- and this used
+            # to be counted among the checks that passed.
+            "assessed": consistency["reduced_chi_square"] is not None,
             "detail": consistency["reading"],
             "statistic": (
                 f"chi2/dof = {consistency['reduced_chi_square']:.2f}"
                 if consistency["reduced_chi_square"] is not None
-                else "not available"
+                else "not assessed"
             ),
         },
         {
             "name": "Rounds agree with each other",
             "pass": bool(components["stable"]),
+            "assessed": components["ratio"] is not None,
             "detail": components["reading"],
             "statistic": (
                 f"reproducibility / repeatability = {components['ratio']:.1f}"
                 if components["ratio"] is not None
-                else "not available"
+                else "not assessed"
             ),
         },
         {
             "name": "Answer survives dropping a round",
             "pass": bool(cross_validation.get("trustworthy", True)),
+            "assessed": cross_validation.get("ratio") is not None,
             "detail": cross_validation.get("reading", ""),
             "statistic": (
                 f"predicts held-out round to {cross_validation['ratio']:.1f}x noise"
                 if cross_validation.get("ratio") is not None
-                else "not available"
+                else "not assessed"
             ),
         },
         {
             "name": "Tool geometry held still",
             "pass": not tool_diagnostics.get("correlated", False)
             and not tool_diagnostics.get("out_of_tolerance"),
+            # No `assessed` flag: an R that did not move IS this check passing on its
+            # merits, not a check that could not be run.  The question is whether the
+            # tool geometry held still, and an unvarying reading answers it directly.
+            # Only the correlation STATISTIC needs R to have moved, which is what the
+            # wording below distinguishes.
             "detail": (
                 "the reference tool reading tracks the common mode, so TZ is "
                 "carrying tool error"
@@ -2744,6 +3014,9 @@ def _verdict(
             ),
             "statistic": (
                 f"r = {tool_diagnostics['correlation_with_common_mode']:+.2f}"
+                if tool_diagnostics.get("correlation_with_common_mode") is not None
+                and tool_diagnostics.get("spread_resolvable")
+                else "R moved less than the indicator resolves"
                 if tool_diagnostics.get("correlation_with_common_mode") is not None
                 else "R did not vary"
             ),
@@ -2795,14 +3068,86 @@ def _verdict(
         },
     ]
 
-    failed = [check for check in checks if not check["pass"]]
+    # Only when something is actually locked.  An unlocked fit should not carry a
+    # check that can never fail -- that would dilute "8 of 8" into noise.
+    if locks:
+        agreeing = [
+            name for name, entry in locks.items() if entry.get("agrees") is not False
+        ]
+        # The joint F test fails the same check as the per-axis t tests.  With one
+        # lock the two are the same test (F = t^2, see _lock_f_test), and with two or
+        # more the F test is the one that catches a pair which each look individually
+        # tolerable while the pair does not.  Either red fails the check.
+        joint_rejects = joint.get("statistic") is not None and not joint.get(
+            "acceptable", True
+        )
+        checks.append(
+            {
+                # A failure, not a note.  A wrong lock is silent by construction:
+                # the axis is held exactly where it was pinned, so it shifts
+                # nothing, widens nothing, and every other check on this list can
+                # pass while the answer is hundreds of microns out.
+                "name": "Locked axes agree with the readings",
+                "pass": not disagreeing and not joint_rejects,
+                "detail": (
+                    "the readings disagree with the value pinned on "
+                    + ", ".join(disagreeing)
+                    + ": either the lock is wrong or the setup moved, so unlock and "
+                    "re-fit before keying anything in"
+                    if disagreeing
+                    else joint.get(
+                        "verdict", "the locked values do not fit the readings"
+                    )
+                    if joint_rejects
+                    else "every locked axis matches what the readings alone say"
+                ),
+                "statistic": (
+                    ", ".join(
+                        f"{name} off by "
+                        f"{abs(locks[name]['difference']) * 1000:.1f} um"
+                        for name in disagreeing
+                    )
+                    if disagreeing
+                    else f"F = {joint['statistic']:.1f} against a limit of "
+                    f"{joint.get('limit', 0.0):.1f}"
+                    if joint_rejects
+                    else f"{len(agreeing)} lock(s) confirmed by the data"
+                ),
+            }
+        )
 
-    if not failed:
+    # Anything that did not say otherwise was assessed.  Only the checks that can
+    # genuinely go unmeasured carry the flag.
+    for check in checks:
+        check.setdefault("assessed", True)
+
+    failed = [check for check in checks if not check["pass"]]
+    # A check that could not be assessed is neither a pass nor a failure: it does not
+    # pull the grade down on its own, but it must not be counted as evidence FOR the
+    # answer either.  "8 of 8 checks passed" over a fit where two of them could not
+    # be formed is exactly the false confidence this module is built to refuse.
+    unassessed = [
+        check for check in checks if check["pass"] and not check["assessed"]
+    ]
+
+    if not failed and not unassessed:
         grade = "trustworthy"
         headline = "This answer is supported by the data"
         detail = (
             "Every consistency check passed. Key the values into the control and "
             "confirm with one verification round against the prediction interval."
+        )
+    elif not failed:
+        # Nothing red, but not everything could be measured.  Provisional rather than
+        # trustworthy: the checks that did run agree with the answer, and the ones
+        # that could not run have not cleared it.
+        grade = "provisional"
+        listed = ", ".join(check["name"].lower() for check in unassessed)
+        headline = f"Usable, but {len(unassessed)} check(s) could not be assessed"
+        detail = (
+            f"Nothing in the data contradicts this answer, but {listed} could not be "
+            f"evaluated on what was entered, so the set is not fully self-checking. "
+            f"Use the externally consistent error bars when deciding."
         )
     elif len(failed) == 1:
         grade = "provisional"
@@ -2811,6 +3156,26 @@ def _verdict(
             f"{failed[0]['detail'].capitalize()}. The fitted values are still the "
             f"best estimate from what was entered, but use the wider (externally "
             f"consistent) error bars when deciding."
+        )
+    elif disagreeing and signs["consistent"]:
+        # A wrong lock owns the headline for the same reason a flipped sign does: it
+        # is a number the operator typed, not a fault in the machine, and it is
+        # fixable in one edit.  Without this the headline read "2 checks failed" and
+        # went on to blame round-to-round agreement -- which does fail, but only
+        # BECAUSE the locked axes are holding every round 300 microns off.  Naming
+        # scatter there sends an operator to re-probe a setup that is fine.
+        grade = "not trustworthy"
+        listed = ", ".join(disagreeing)
+        headline = f"Check the locked value on {listed}: the readings disagree"
+        worst = max(
+            (abs(locks[name]["difference"]) for name in disagreeing), default=0.0
+        )
+        detail = (
+            f"The readings put {listed} up to {worst * 1000:.0f} um from where they "
+            f"were pinned. A locked axis is held exactly, so the fit cannot correct "
+            f"it and cannot warn you through the error bars -- they come back at "
+            f"zero width. Unlock and re-fit to see what the data want. The other "
+            f"{len(failed) - 1} failed check(s) are downstream of the same locks."
         )
     elif not signs["consistent"]:
         # A sign disagreement is a data-entry fault, not a measurement one, and it
@@ -2847,8 +3212,11 @@ def _verdict(
         "headline": headline,
         "detail": detail,
         "checks": checks,
-        "checks_passed": len(checks) - len(failed),
+        # Passed counts only the checks that were actually assessed, so the "N of M"
+        # the UI prints can no longer be inflated by checks that never ran.
+        "checks_passed": len(checks) - len(failed) - len(unassessed),
         "checks_total": len(checks),
+        "checks_unassessed": len(unassessed),
     }
 
 

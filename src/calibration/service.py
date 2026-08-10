@@ -48,6 +48,20 @@ from src.calibration.store import RunStore
 
 __all__ = ["CalibrationService"]
 
+#: Most test cases a single stateless fit will accept.
+#:
+#: There is a ceiling at all because cross-validation refits the whole set once
+#: per round, so the work grows with the square of the list length: measured
+#: through the request path, 250 cases take 0.74s, 500 take 2.3s, 1000 take 9.0s
+#: and 2000 take 35s -- past the 30s function limit in vercel.json, on an endpoint
+#: that needs no credentials.
+#:
+#: 200 is chosen to be far beyond real shop use (a calibration set is 5-30 rounds,
+#: and MIN_TEST_CASES is 5) while keeping the worst accepted request well under a
+#: second.  An operator will never see this limit; a script pointed at the public
+#: URL will.
+MAX_TEST_CASES = 200
+
 
 class CalibrationService:
     """Stateless orchestration over a RunStore."""
@@ -104,15 +118,17 @@ class CalibrationService:
         trial = Trial.from_payload(payload)
         assessment = self._assess(run, trial)
 
+        # The index is assigned by the store, inside the lock that does the
+        # append, so two concurrent adds to one run cannot be given the same
+        # number.  The placeholder here is overwritten before the record lands.
         record = TrialRecord(
-            index=run.next_index(),
+            index=0,
             trial=trial,
             derived=assessment["derived"],
             quality=assessment["quality"],
             notes=assessment["notes"],
         )
-        run.add(record)
-        self.store.save(run)
+        self.store.append_trial(run, record)
 
         return {
             "stored": True,
@@ -291,6 +307,12 @@ class CalibrationService:
                 "expected a list of test cases",
                 {"test_cases": "required, must be a list"},
             )
+        if len(raw_cases) > MAX_TEST_CASES:
+            raise ValidationError(
+                "too many test cases in one request",
+                {"test_cases": f"at most {MAX_TEST_CASES} per request "
+                               f"(received {len(raw_cases)})"},
+            )
 
         trials: List[Trial] = []
         errors: Dict[str, str] = {}
@@ -355,6 +377,12 @@ class CalibrationService:
             raise ValidationError(
                 "expected a list of test cases",
                 {"test_cases": "required, must be a list"},
+            )
+        if len(raw_cases) > MAX_TEST_CASES:
+            raise ValidationError(
+                "too many test cases in one request",
+                {"test_cases": f"at most {MAX_TEST_CASES} per request "
+                               f"(received {len(raw_cases)})"},
             )
 
         trials: List[Trial] = []
@@ -479,7 +507,15 @@ class CalibrationService:
             except (TypeError, ValueError):
                 errors["tool_lock.nominal"] = "must be a number, or empty to leave free"
             else:
-                if nominal < 0:
+                # NaN and the infinities survive float() and defeat every
+                # comparison below (`nan < 0` is False), so they would reach the
+                # estimator and end up in the JSON response as bare `NaN`, which
+                # JSON.parse rejects -- the browser loses the whole answer to a
+                # request that looked valid.  Reject them here, as _parse_locks does.
+                if nominal != nominal or nominal in (float("inf"), float("-inf")):
+                    errors["tool_lock.nominal"] = "must be a finite number"
+                    nominal = None
+                elif nominal < 0:
                     errors["tool_lock.nominal"] = "a tool reading cannot be negative"
 
         tolerance = TOOL_LOCK_TOLERANCE_MM
@@ -490,7 +526,10 @@ class CalibrationService:
             except (TypeError, ValueError):
                 errors["tool_lock.tolerance"] = "must be a number"
             else:
-                if tolerance <= 0:
+                if tolerance != tolerance or tolerance in (float("inf"), float("-inf")):
+                    errors["tool_lock.tolerance"] = "must be a finite number"
+                    tolerance = TOOL_LOCK_TOLERANCE_MM
+                elif tolerance <= 0:
                     errors["tool_lock.tolerance"] = "must be greater than zero"
 
         if errors:

@@ -50,6 +50,13 @@ export class CalibratorApp {
         this.conventions = DEFAULT_CONVENTIONS;
         //: Pending debounce timers, keyed by name.
         this.timers = {};
+        //: True while a fit is in flight, so a second click is ignored rather
+        //: than racing the first.
+        this.calculating = false;
+        //: Monotonic sequence for candidate scoring. The step buttons are not
+        //: debounced -- they must feel immediate -- so rapid clicks can have
+        //: several requests open at once, and only the newest may paint.
+        this.scoreSeq = 0;
     }
 
     /**
@@ -72,6 +79,22 @@ export class CalibratorApp {
 
     el(id) {
         return this.doc.getElementById(id);
+    }
+
+    /**
+     * Fire a bubbling 'input' event on `node`.
+     *
+     * Setting .value from script does not raise one, so anything listening for
+     * typed changes would never see a programmatic write. Falls back to the DOM
+     * stub's dispatch() in the test harness, which has no Event constructor.
+     */
+    dispatchInput(node) {
+        const view = this.doc.defaultView;
+        if (view && typeof view.Event === 'function' && node.dispatchEvent) {
+            node.dispatchEvent(new view.Event('input', { bubbles: true }));
+        } else if (typeof node.dispatch === 'function') {
+            node.dispatch('input', { target: node });
+        }
     }
 
     setHtml(id, html) {
@@ -201,6 +224,35 @@ export class CalibratorApp {
                 const rowId = button.getAttribute('data-row-id');
                 this.deleteRow(rowId);
             });
+
+            // Paste is intercepted because a type=number input does not report a
+            // paste it could not parse. Measured in Chrome, every one of these
+            // reported validity.valid true and badInput FALSE:
+            //   "607,681"  -> "607681"   wrong by a factor of 1000
+            //   "-607,681" -> "-607681"  wrong by a factor of 1000
+            //   "−607.681" (unicode minus) -> "607.681"  SIGN SILENTLY LOST
+            // A number keyed by hand is checked by the server; a number pasted
+            // from a control screen or a spreadsheet was being changed on its way
+            // in, which is the real mechanism behind the sign complaints.
+            tbody.addEventListener('paste', (event) => {
+                const input = event.target;
+                if (!input || input.tagName !== 'INPUT') return;
+                if (!input.getAttribute?.('data-field')) return;
+
+                const clipboard = event.clipboardData || this.doc.defaultView?.clipboardData;
+                if (!clipboard) return;
+                const pasted = clipboard.getData('text');
+                if (pasted === undefined || pasted === null) return;
+
+                event.preventDefault?.();
+
+                const normalised = normaliseNumericPaste(pasted);
+                // Anything that is still not a number is left as an empty box, so
+                // the existing validation path names the cell instead of this
+                // handler inventing a second error channel.
+                input.value = normalised === null ? '' : normalised;
+                this.dispatchInput(input);
+            });
         }
 
         // Delegated history table actions
@@ -321,18 +373,32 @@ export class CalibratorApp {
     }
 
     createRowHtml(rowId) {
-        const inputClass = 'bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm text-white w-full focus:border-white/30 focus:outline-none transition-colors';
+        // The entry cells are the entire input surface of this tool, so they are
+        // sized for the value and not for the table. px-3 on a 37px cell left an
+        // 11px content box, which clipped the minus sign and most of the digits --
+        // that, not the sign convention, is why keying a signed value felt wrong.
+        // min-w-[7.5rem] opens that to a 94px content box: a sign plus seven
+        // digits. text-base is 16px because WebKit zooms the whole page on focus
+        // for any input smaller than that. The `field` class supplies the mono
+        // font and right alignment every other number in this app is rendered
+        // with, plus the focus ring and the spinner suppression -- which is why
+        // focus:outline-none is deliberately absent here.
+        //
+        // Tradeoff accepted: the table now scrolls sideways on a phone
+        // (scrollWidth 458 -> 1167 at a 390px viewport). A readable cell that
+        // needs a swipe beats a fully visible cell nobody can read.
+        const inputClass = 'field bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-base text-white w-full min-w-[7.5rem] focus:border-white/30 transition-colors';
         
         return `
 <tr data-row-id="${rowId}">
     <td class="py-2 px-2"><input type="number" step="0.0001" placeholder="-607.681" aria-label="Loaded delta TZ in mm, signed" class="${inputClass}" data-field="tz"></td>
     <td class="py-2 px-2"><input type="number" step="0.0001" placeholder="280.405" aria-label="Loaded delta AY in mm, signed" class="${inputClass}" data-field="ay"></td>
     <td class="py-2 px-2"><input type="number" step="0.0001" placeholder="-407.518" aria-label="Loaded delta AZ in mm, signed" class="${inputClass}" data-field="az"></td>
-    <td class="py-2 px-2"><input type="number" step="0.0001" placeholder="127.005" class="${inputClass}" data-field="r"></td>
-    <td class="py-2 px-2"><input type="number" step="0.0001" placeholder="0.000" class="${inputClass}" data-field="a1"></td>
-    <td class="py-2 px-2"><input type="number" step="0.0001" placeholder="0.000" class="${inputClass}" data-field="a2"></td>
-    <td class="py-2 px-2"><input type="number" step="0.0001" placeholder="0.000" class="${inputClass}" data-field="b1"></td>
-    <td class="py-2 px-2"><input type="number" step="0.0001" placeholder="0.000" class="${inputClass}" data-field="b2"></td>
+    <td class="py-2 px-2"><input type="number" step="0.0001" placeholder="127.005" aria-label="Tool input R in mm" class="${inputClass}" data-field="r"></td>
+    <td class="py-2 px-2"><input type="number" step="0.0001" placeholder="0.000" aria-label="Reading A1 in mm, at 0 degrees" class="${inputClass}" data-field="a1"></td>
+    <td class="py-2 px-2"><input type="number" step="0.0001" placeholder="0.000" aria-label="Reading A2 in mm, at minus 90 degrees" class="${inputClass}" data-field="a2"></td>
+    <td class="py-2 px-2"><input type="number" step="0.0001" placeholder="0.000" aria-label="Reading B1 in mm, at plus 90 degrees" class="${inputClass}" data-field="b1"></td>
+    <td class="py-2 px-2"><input type="number" step="0.0001" placeholder="0.000" aria-label="Reading B2 in mm, the 0 degree repeat" class="${inputClass}" data-field="b2"></td>
     <td class="py-2 px-2">
         <button type="button" data-action="delete-row" data-row-id="${rowId}"
             class="text-xs bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 text-red-300 rounded-full px-3 py-1 transition-all">
@@ -350,6 +416,10 @@ export class CalibratorApp {
 
         const trials = [];
         const rows = tbody.querySelectorAll('tr[data-row-id]');
+        // Rows dropped for being blank, recorded so the caller can disclose them.
+        // Silently sending four rows when six are on screen is how a row pasted in
+        // a corrupting format got presented as a complete fit.
+        let skipped = 0;
 
         rows.forEach((row, idx) => {
             const getValue = (field) => {
@@ -368,6 +438,7 @@ export class CalibratorApp {
 
             // Skip completely empty rows
             if (!tz && !ay && !az && !r && !a1 && !a2 && !b1 && !b2) {
+                skipped += 1;
                 return;
             }
 
@@ -385,6 +456,13 @@ export class CalibratorApp {
                     B2: b2,
                 },
             });
+        });
+
+        // Carried on the array rather than returned as a pair so every existing
+        // caller keeps treating the result as the plain list of trials it is.
+        Object.defineProperty(trials, 'skippedRows', {
+            value: skipped,
+            enumerable: false,
         });
 
         return trials;
@@ -509,6 +587,11 @@ export class CalibratorApp {
      * few spares.
      */
     async calculateBatch() {
+        // One fit at a time. Three impatient clicks used to fire three estimate
+        // requests and three adjust requests, and whichever pair landed last won,
+        // so the panel could end up showing a fit for data already re-keyed.
+        if (this.calculating) return;
+
         this.clearFieldErrors();
         const rows = this.collectAllRows();
 
@@ -531,6 +614,13 @@ export class CalibratorApp {
             machine, master, readings,
         }));
 
+        this.calculating = true;
+        const button = this.el('btn-calculate');
+        if (button) {
+            button.disabled = true;
+            button.setAttribute('aria-busy', 'true');
+        }
+
         try {
             const result = await this.api.estimate(
                 payload,
@@ -543,6 +633,24 @@ export class CalibratorApp {
             }
 
             const estimate = result.estimate || {};
+
+            // A blank row is legitimate -- the table always carries spares -- so
+            // this does not block the fit. But it must not be invisible either: a
+            // row whose paste corrupted every cell reads as blank, and the answer
+            // was being presented as complete on the rows that survived. The count
+            // rides along on the server's own notes list so it lands in "Worth
+            // knowing", beside the answer, rather than in a channel of its own.
+            const skipped = rows.skippedRows || 0;
+            if (skipped > 0) {
+                estimate.notes = [
+                    `${skipped} row${skipped === 1 ? ' was' : 's were'} blank and ` +
+                        `not included, so this answer is fitted from ${rows.length} ` +
+                        `of the ${rows.length + skipped} rows on screen. If you ` +
+                        `expected one of them to count, check that its eight cells ` +
+                        `really hold numbers.`,
+                    ...(estimate.notes || []),
+                ];
+            }
 
             this.setHtml('estimate-panel', estimatePanel(result));
             this.show('estimate-section', true);
@@ -608,6 +716,14 @@ export class CalibratorApp {
             this.markRowErrors(error.fields);
             this.showBatchErrors(error.message);
             this.toast(error.message, 'error');
+        } finally {
+            // In a finally, so a failed request cannot leave the button dead and
+            // the operator with no way to retry short of reloading the page.
+            this.calculating = false;
+            if (button) {
+                button.disabled = false;
+                button.removeAttribute('aria-busy');
+            }
         }
     }
 
@@ -632,6 +748,12 @@ export class CalibratorApp {
      *
      * Debounced by the caller rather than here: a step button should feel
      * immediate, while typing should not fire a request per keystroke.
+     *
+     * Because the step buttons are not debounced, several requests can be open at
+     * once and the responses are not guaranteed to come back in order. Each call
+     * takes a sequence number and drops its own result if a newer request has
+     * been issued since, so a slow response for a candidate the operator has
+     * already stepped past cannot repaint the panel over the current one.
      */
     async scoreCandidate() {
         const candidate = this.collectCandidate();
@@ -644,14 +766,19 @@ export class CalibratorApp {
             machine, master, readings,
         }));
 
+        this.scoreSeq += 1;
+        const seq = this.scoreSeq;
+
         try {
             const result = await this.api.adjust(payload, candidate);
+            if (seq !== this.scoreSeq) return;
             this.adjustResult = result;
             this.setHtml(
                 'adjust-result',
                 adjustResult(result, this.estimateResult.estimate)
             );
         } catch (error) {
+            if (seq !== this.scoreSeq) return;
             this.setHtml(
                 'adjust-result',
                 `<p class="text-sm text-red-300">${escapeHtml(error.message)}</p>`
@@ -696,8 +823,15 @@ export class CalibratorApp {
     stepAdjust(axis, microns) {
         const input = this.el(`adj-${axis.toLowerCase()}`);
         if (!input || input.disabled) return;
-        const current = Number(input.value);
-        const base = Number.isFinite(current)
+        // An empty box must fall back to the fitted value, never to zero.
+        // Number('') is 0 and Number.isFinite(0) is true, so testing the number
+        // alone made a cleared box step from zero: clearing TZ and clicking -50µm
+        // produced -0.0500 instead of -607.7943, and the Adjust panel then
+        // reported a 607 mm miss as if the operator had asked for it. Whitespace
+        // counts as empty for the same reason.
+        const text = String(input.value ?? '').trim();
+        const current = Number(text);
+        const base = text !== '' && Number.isFinite(current)
             ? current
             : Number(this.estimateResult?.estimate?.master?.[axis] ?? 0);
         // Rounded to 4 decimals so repeated stepping cannot accumulate binary
@@ -869,6 +1003,50 @@ export class CalibratorApp {
             view.setTimeout(() => node.remove(), kind === 'error' ? 6000 : 2800);
         }
     }
+}
+
+/**
+ * Clean up a pasted measurement, or return null if it is not a number.
+ *
+ * Everything handled here was measured coming out of a real clipboard and into a
+ * type=number input without the browser objecting: a unicode minus from a PDF or
+ * a control screen (the sign vanished entirely), and a comma decimal separator
+ * from a European locale (607,681 became 607681, a factor of 1000 out on a
+ * centerline).
+ *
+ * Only "mm" is stripped as a trailing unit. A "um"/"µm" suffix is deliberately
+ * NOT stripped: that would need a 1000x conversion, and quietly dropping the
+ * unit instead is exactly the class of error this function exists to stop.
+ */
+export function normaliseNumericPaste(text) {
+    let value = String(text ?? '').trim();
+    if (value === '') return null;
+
+    // U+2212 minus, plus en and em dash, which is what a copy out of a formatted
+    // document tends to carry where a hyphen was meant.
+    value = value.replace(/[−–—]/g, '-');
+
+    // A leading plus is harmless but not valid input on its own.
+    value = value.replace(/^\+/, '');
+
+    value = value.replace(/\s*mm$/i, '').trim();
+
+    // A single comma with no dot is a decimal separator. Commas alongside a dot,
+    // or several of them, are thousands grouping and simply come out.
+    if (value.includes('.') || (value.match(/,/g) || []).length > 1) {
+        value = value.replace(/,/g, '');
+    } else {
+        value = value.replace(',', '.');
+    }
+
+    // Internal spaces are grouping too ("607 681" out of some spreadsheets).
+    value = value.replace(/\s+/g, '');
+
+    // Deliberately stricter than Number(): plain decimals only. Number() would
+    // also accept "0x10" as 16 and "1e3" as 1000, and a measurement that changes
+    // value on the way into the box is the whole problem here.
+    if (!/^-?(\d+(\.\d*)?|\.\d+)$/.test(value)) return null;
+    return Number.isFinite(Number(value)) ? value : null;
 }
 
 /** localStorage is unavailable in private mode and in a DOM stub. */
