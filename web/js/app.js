@@ -224,6 +224,28 @@ export class CalibratorApp {
                 input.value = normalised === null ? '' : normalised;
                 this.dispatchInput(input);
             });
+
+            // Trailing sign: allow typing "607-" or "607+" after the number.
+            // Old shop habit is to key digits then tap -/+. With type=text we
+            // can catch "607.681-" and flip to "-607.681" live, so the operator
+            // sees the sign move to the front immediately. Leading "+" is
+            // stripped, unicode minus is normalised, and a lone "-" is left
+            // alone so the minus key still works while typing.
+            tbody.addEventListener('input', (event) => {
+                const input = event.target;
+                if (!input || input.tagName !== 'INPUT') return;
+                if (!input.getAttribute?.('data-field')) return;
+                const raw = input.value;
+                if (raw === '-' || raw === '+' || raw === '−' || raw === '–' || raw === '—') return;
+                const fixed = normaliseTrailingSign(raw);
+                if (fixed !== null && fixed !== raw) {
+                    const pos = input.selectionStart;
+                    input.value = fixed;
+                    // Keep cursor at end after flipping sign
+                    try { input.setSelectionRange(fixed.length, fixed.length); } catch {}
+                    // Do not re-dispatch — we are already inside input
+                }
+            });
         }
 
         // Delegated history table actions
@@ -362,14 +384,14 @@ export class CalibratorApp {
         
         return `
 <tr data-row-id="${rowId}">
-    <td class="py-2 px-2"><input type="number" step="0.0001" placeholder="-607.681" aria-label="Loaded delta TZ in mm, signed" class="${inputClass}" data-field="tz"></td>
-    <td class="py-2 px-2"><input type="number" step="0.0001" placeholder="280.405" aria-label="Loaded delta AY in mm, signed" class="${inputClass}" data-field="ay"></td>
-    <td class="py-2 px-2"><input type="number" step="0.0001" placeholder="-407.518" aria-label="Loaded delta AZ in mm, signed" class="${inputClass}" data-field="az"></td>
-    <td class="py-2 px-2"><input type="number" step="0.0001" placeholder="127.005" aria-label="Tool input R in mm" class="${inputClass}" data-field="r"></td>
-    <td class="py-2 px-2"><input type="number" step="0.0001" placeholder="0.000" aria-label="Reading A1 in mm, at 0 degrees" class="${inputClass}" data-field="a1"></td>
-    <td class="py-2 px-2"><input type="number" step="0.0001" placeholder="0.000" aria-label="Reading A2 in mm, at minus 90 degrees" class="${inputClass}" data-field="a2"></td>
-    <td class="py-2 px-2"><input type="number" step="0.0001" placeholder="0.000" aria-label="Reading B1 in mm, at plus 90 degrees" class="${inputClass}" data-field="b1"></td>
-    <td class="py-2 px-2"><input type="number" step="0.0001" placeholder="0.000" aria-label="Reading B2 in mm, the 0 degree repeat" class="${inputClass}" data-field="b2"></td>
+    <td class="py-2 px-2"><input type="text" inputmode="decimal" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="-607.681" aria-label="Loaded delta TZ in mm, signed" class="${inputClass}" data-field="tz"></td>
+    <td class="py-2 px-2"><input type="text" inputmode="decimal" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="280.405" aria-label="Loaded delta AY in mm, signed" class="${inputClass}" data-field="ay"></td>
+    <td class="py-2 px-2"><input type="text" inputmode="decimal" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="-407.518" aria-label="Loaded delta AZ in mm, signed" class="${inputClass}" data-field="az"></td>
+    <td class="py-2 px-2"><input type="text" inputmode="decimal" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="127.005" aria-label="Tool input R in mm" class="${inputClass}" data-field="r"></td>
+    <td class="py-2 px-2"><input type="text" inputmode="decimal" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="0.000" aria-label="Reading A1 in mm, at 0 degrees" class="${inputClass}" data-field="a1"></td>
+    <td class="py-2 px-2"><input type="text" inputmode="decimal" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="0.000" aria-label="Reading A2 in mm, at minus 90 degrees" class="${inputClass}" data-field="a2"></td>
+    <td class="py-2 px-2"><input type="text" inputmode="decimal" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="0.000" aria-label="Reading B1 in mm, at plus 90 degrees" class="${inputClass}" data-field="b1"></td>
+    <td class="py-2 px-2"><input type="text" inputmode="decimal" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="0.000" aria-label="Reading B2 in mm, the 0 degree repeat" class="${inputClass}" data-field="b2"></td>
     <td class="py-2 px-2">
         <button type="button" data-action="delete-row" data-row-id="${rowId}"
             class="text-xs bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 text-red-300 rounded-full px-3 py-1 transition-all">
@@ -864,6 +886,24 @@ export class CalibratorApp {
 }
 
 /**
+ * Handle trailing sign: "607-" → "-607", "607+" → "607", "607.681 -" → "-607.681".
+ * Shop habit is to key digits then tap -/+. Returns fixed string or null if no trailing sign.
+ */
+export function normaliseTrailingSign(text) {
+    let v = String(text ?? '').replace(/[−–—]/g, '-').trim();
+    if (v === '-' || v === '+' || v === '') return null;
+    // number + trailing -/+  (allow optional leading sign, spaces around)
+    const m = v.match(/^([+-]?)\s*(\d+(\.\d*)?|\.\d+)\s*([-+])\s*$/);
+    if (m) {
+        const num = m[2];
+        const trail = m[4];
+        if (trail === '-') return '-' + num;
+        return num; // trailing + -> positive
+    }
+    return null;
+}
+
+/**
  * Clean up a pasted measurement, or return null if it is not a number.
  *
  * Everything handled here was measured coming out of a real clipboard and into a
@@ -884,6 +924,10 @@ export function normaliseNumericPaste(text) {
     // document tends to carry where a hyphen was meant.
     value = value.replace(/[−–—]/g, '-');
 
+    // Trailing sign first: "607-" → "-607", "607+" → "607" (shop habit: digits then sign)
+    const trailing = normaliseTrailingSign(value);
+    if (trailing !== null) value = trailing;
+
     // A leading plus is harmless but not valid input on its own.
     value = value.replace(/^\+/, '');
 
@@ -899,6 +943,14 @@ export function normaliseNumericPaste(text) {
 
     // Internal spaces are grouping too ("607 681" out of some spreadsheets).
     value = value.replace(/\s+/g, '');
+
+    // Trailing sign may appear after comma/space normalization: "607,681-" → "607.681-" → "-607.681"
+    {
+        const t2 = normaliseTrailingSign(value);
+        if (t2 !== null) value = t2;
+        // Strip leading plus that may have been exposed after trailing fix
+        value = value.replace(/^\+/, '');
+    }
 
     // Deliberately stricter than Number(): plain decimals only. Number() would
     // also accept "0x10" as 16 and "1e3" as 1000, and a measurement that changes
