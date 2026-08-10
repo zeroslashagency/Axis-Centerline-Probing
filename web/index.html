@@ -169,113 +169,6 @@
         </button>
       </div>
 
-      <!-- ── geometry locks ────────────────────────────────────────────────
-           Collapsed: an operator with nothing verified yet should not have to
-           read this. Once an axis IS verified, pinning it is the whole point.
-      -->
-      <details id="lock-details" class="bg-white/[0.03] border border-white/10 rounded-2xl group">
-        <!-- flex-wrap plus the order/width switch on #lock-status below: the row
-             is a badge, a truncating label and the Show/Hide affordance, so a
-             third inline item at 390px would squeeze all four to nothing. On a
-             phone the status drops to its own full-width line instead; from sm
-             up it sits inline where it always did. -->
-        <summary class="px-5 py-3.5 flex flex-wrap items-center gap-3 cursor-pointer list-none
-                        hover:bg-white/[0.03] transition-colors rounded-2xl">
-          <span class="badge bg-purple-500/10 text-purple-300 border border-purple-500/20 shrink-0">Geometry lock</span>
-          <span class="text-sm text-white/70 truncate">Hold an axis at an exact number</span>
-          <!-- Never `hidden` at any width. A ticked lock with an empty value
-               leaves the axis free, and this line is the only thing that says
-               so; hiding it below sm meant a phone operator was told nothing. -->
-          <span id="lock-status"
-                class="order-last sm:order-none w-full sm:w-auto text-xs text-white/60 truncate">nothing locked</span>
-          <span class="ml-auto text-xs text-white/60 shrink-0 flex items-center gap-1.5">
-            <span class="group-open:hidden">Show</span>
-            <span class="hidden group-open:inline">Hide</span>
-            <svg class="w-3.5 h-3.5 transition-transform group-open:rotate-180" viewBox="0 0 24 24"
-                 fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-              <path d="M6 9l6 6 6-6" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-          </span>
-        </summary>
-
-        <div class="px-5 pb-5 pt-1 space-y-4">
-          <p class="text-sm text-white/50 leading-relaxed">
-            Already verified an axis another way? Tick it and key the exact value. A locked axis is
-            held to that number and removed from the fit, so it cannot drift and the other axes are
-            fitted around it. The unconstrained fit still runs underneath, so if the readings
-            disagree with your lock you will be told by how many sigma rather than handed a result
-            that quietly absorbed the error.
-          </p>
-
-          <div class="grid sm:grid-cols-3 gap-3">
-            <div class="bg-white/5 rounded-xl p-4 border border-white/10 space-y-2">
-              <label class="flex items-center gap-2 cursor-pointer">
-                <input type="checkbox" id="lock-tz-on" class="lock-toggle" data-lock-toggle="TZ">
-                <span class="text-sm text-white/80 mono">&Delta;TZ</span>
-                <span class="text-[10px] text-white/60">part kinematics Z</span>
-              </label>
-              <input type="number" step="0.0001" id="lock-tz-value" disabled
-                     placeholder="607.6800" data-lock-value="TZ"
-                     class="bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm text-white w-full mono
-                            focus:border-purple-400/40 focus:outline-none transition-colors
-                            disabled:opacity-30 disabled:cursor-not-allowed">
-            </div>
-
-            <div class="bg-white/5 rounded-xl p-4 border border-white/10 space-y-2">
-              <label class="flex items-center gap-2 cursor-pointer">
-                <input type="checkbox" id="lock-ay-on" class="lock-toggle" data-lock-toggle="AY">
-                <span class="text-sm text-white/80 mono">&Delta;AY</span>
-                <span class="text-[10px] text-white/60">centreline Y</span>
-              </label>
-              <input type="number" step="0.0001" id="lock-ay-value" disabled
-                     placeholder="280.4050" data-lock-value="AY"
-                     class="bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm text-white w-full mono
-                            focus:border-purple-400/40 focus:outline-none transition-colors
-                            disabled:opacity-30 disabled:cursor-not-allowed">
-            </div>
-
-            <div class="bg-white/5 rounded-xl p-4 border border-white/10 space-y-2">
-              <label class="flex items-center gap-2 cursor-pointer">
-                <input type="checkbox" id="lock-az-on" class="lock-toggle" data-lock-toggle="AZ">
-                <span class="text-sm text-white/80 mono">&Delta;AZ</span>
-                <span class="text-[10px] text-white/60">centreline Z</span>
-              </label>
-              <input type="number" step="0.0001" id="lock-az-value" disabled
-                     placeholder="407.5180" data-lock-value="AZ"
-                     class="bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm text-white w-full mono
-                            focus:border-purple-400/40 focus:outline-none transition-colors
-                            disabled:opacity-30 disabled:cursor-not-allowed">
-            </div>
-          </div>
-
-          <div class="bg-white/5 rounded-xl p-4 border border-white/10 space-y-3">
-            <label class="flex items-center gap-2 cursor-pointer">
-              <input type="checkbox" id="lock-tool-on" class="lock-toggle">
-              <span class="text-sm text-white/80 mono">Tool geometry (R)</span>
-              <span class="text-[10px] text-white/60">nominal reference tool reading</span>
-            </label>
-            <div class="grid sm:grid-cols-2 gap-3">
-              <input type="number" step="0.0001" id="lock-tool-value" disabled
-                     placeholder="127.0050"
-                     class="bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm text-white w-full mono
-                            focus:border-purple-400/40 focus:outline-none transition-colors
-                            disabled:opacity-30 disabled:cursor-not-allowed">
-              <input type="number" step="0.0001" id="lock-tool-tolerance" disabled
-                     placeholder="0.0050 tolerance"
-                     class="bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm text-white w-full mono
-                            focus:border-purple-400/40 focus:outline-none transition-colors
-                            disabled:opacity-30 disabled:cursor-not-allowed">
-            </div>
-            <p class="text-[10px] text-white/60 leading-relaxed">
-              R is never fitted: a tool-length change shifts all four readings equally, which is
-              exactly what a TZ error looks like, so the two cannot be separated inside one round.
-              Locking it names the rounds whose tool geometry moved instead of pretending to solve
-              for it.
-            </p>
-          </div>
-        </div>
-      </details>
-
       <div class="flex flex-wrap gap-3 pt-2">
         <button id="btn-calculate" type="button"
           class="bg-white text-black rounded-full px-8 py-4 font-medium button-magnetic">
@@ -348,17 +241,6 @@
         <div id="adjust-panel"></div>
       </div>
     </details>
-  </div>
-</section>
-
-<!-- ── locks and tool geometry, as fitted ───────────────────────────────── -->
-<section id="lock-section" aria-label="Geometry locks and tool geometry, as fitted"
-         class="hidden max-w-[92rem] mx-auto px-4 py-2 scroll-mt-28">
-  <div class="bezel animate-fade-in-up">
-    <div class="bezel-inner p-6 md:p-8 space-y-8">
-      <div id="lock-panel"></div>
-      <div id="tool-panel"></div>
-    </div>
   </div>
 </section>
 

@@ -15,7 +15,7 @@ import {
     runSummary,
     trialRow,
 } from './render.js';
-import { chartGrid, lockPanel, toolGeometryPanel } from './charts.js';
+import { chartGrid } from './charts.js';
 import { DEFAULT_CONVENTIONS, refreshToolkit, toolkitPanel } from './toolkit.js';
 import { conventionCard, signCard, statisticsPanel, validationCharts, verdictPanel } from './validation.js';
 import { adjustPanel, adjustResult } from './adjust.js';
@@ -125,7 +125,6 @@ export class CalibratorApp {
         }
 
         this.renderToolkit();
-        this.renderLockStatus();
         this.renderRunState();
     }
 
@@ -140,36 +139,8 @@ export class CalibratorApp {
         on('btn-calculate', 'click', () => this.calculateBatch());
         on('btn-export', 'click', () => this.exportCsv());
 
-        // A lock's value box is disabled until the axis is actually locked, so an
-        // old number left in a disabled field can never be sent as a lock.
-        AXES.forEach((axis) => {
-            const toggle = this.el(`lock-${axis.toLowerCase()}-on`);
-            const value = this.el(`lock-${axis.toLowerCase()}-value`);
-            if (!toggle) return;
-            toggle.addEventListener('change', () => {
-                if (value) {
-                    value.disabled = !toggle.checked;
-                    if (toggle.checked && typeof value.focus === 'function') value.focus();
-                }
-                this.renderLockStatus();
-            });
-            if (value) value.addEventListener('input', () => this.renderLockStatus());
-        });
-
-        const toolToggle = this.el('lock-tool-on');
-        if (toolToggle) {
-            toolToggle.addEventListener('change', () => {
-                ['lock-tool-value', 'lock-tool-tolerance'].forEach((id) => {
-                    const node = this.el(id);
-                    if (node) node.disabled = !toolToggle.checked;
-                });
-                this.renderLockStatus();
-            });
-        }
-        ['lock-tool-value', 'lock-tool-tolerance'].forEach((id) => {
-            const node = this.el(id);
-            if (node) node.addEventListener('input', () => this.renderLockStatus());
-        });
+        // Geometry lock UI removed — 8-only mode. Backend still accepts locks for API compat,
+        // but the table never sends them. Listeners kept as no-ops if elements absent.
 
         // The adjust module is delegated because its inputs are rendered after a
         // fit lands: binding them directly would attach listeners to elements that
@@ -545,36 +516,8 @@ export class CalibratorApp {
         return payload;
     }
 
-    /** One-line summary of the locks, shown on the collapsed header. */
-    renderLockStatus() {
-        const node = this.el('lock-status');
-        if (!node) return;
-
-        const locks = this.collectLocks();
-        const held = AXES.filter((axis) => locks[axis] !== null);
-        const tool = this.collectToolLock();
-
-        const parts = held.map((axis) => `${axis} ${locks[axis].toFixed(4)}`);
-        if (tool) parts.push(`R ${tool.nominal.toFixed(4)}`);
-
-        // A ticked box with nothing in it is the one case worth calling out: the
-        // operator thinks the axis is locked and it is not.
-        const pending = AXES.filter(
-            (axis) =>
-                this.el(`lock-${axis.toLowerCase()}-on`)?.checked && locks[axis] === null
-        );
-
-        if (!parts.length) {
-            node.textContent = pending.length
-                ? `${pending.join(', ')} ticked but no value yet, still free`
-                : 'nothing locked';
-            return;
-        }
-
-        node.textContent =
-            `holding ${parts.join(', ')}` +
-            (pending.length ? `; ${pending.join(', ')} need a value` : '');
-    }
+    // Removed: Geometry lock status UI — 8-only mode has no locks.
+    renderLockStatus() {}
 
     // -- batch calculation, continued --------------------------------------- #
 
@@ -622,11 +565,8 @@ export class CalibratorApp {
         }
 
         try {
-            const result = await this.api.estimate(
-                payload,
-                this.collectLocks(),
-                this.collectToolLock()
-            );
+            // 8-only: no locks from UI — backend still accepts them for API compat
+            const result = await this.api.estimate(payload, null, null);
             this.estimateResult = result;
             if (result.toolkit) {
                 this.conventions = { ...DEFAULT_CONVENTIONS, ...result.toolkit };
@@ -654,10 +594,6 @@ export class CalibratorApp {
 
             this.setHtml('estimate-panel', estimatePanel(result));
             this.show('estimate-section', true);
-
-            this.setHtml('lock-panel', lockPanel(estimate));
-            this.setHtml('tool-panel', toolGeometryPanel(estimate));
-            this.show('lock-section', true);
 
             this.setHtml('verdict-panel', verdictPanel(estimate));
             // Signs first: when a minus sign is missing every panel below it is
