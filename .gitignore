@@ -22,3 +22,8 @@ data/
 
 # Monte Carlo run outputs: regenerate with tests/simulation/run_study.py
 tests/simulation/results/
+
+# Plan-viewer bridge handles (machine-local URL plus token) and PDF renders of
+# plans/*/plan.md, which is the source of record.
+*.plan-url
+plans/**/*.pdf

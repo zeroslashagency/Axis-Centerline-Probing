@@ -16,11 +16,14 @@ Everything else here exists so that answer can be checked rather than believed.
 from __future__ import annotations
 
 import math
+import random
 import unittest
 
 from src.calibration.estimator import (
     CHI2_ACCEPTABLE,
     LOO_RATIO_LIMIT,
+    MODE_NOISE_GAIN,
+    MODES,
     POOLED_SIGMA_FRACTION,
     SIGMA_FLOOR,
     PARAMETERS,
@@ -31,6 +34,7 @@ from src.calibration.estimator import (
     pooled_sigma,
     predict_readings,
 )
+from src.calibration.est.uncertainty import _serial_correlation
 from src.calibration.models import Trial, ValidationError
 from src.calibration.service import CalibrationService
 from src.calibration.store import RunStore
@@ -287,6 +291,320 @@ class TestVarianceComponents(unittest.TestCase):
         components = estimate.validation["variance_components"]
         self.assertIsNotNone(components["f_statistic"])
         self.assertGreater(components["f_critical"], 0.0)
+
+
+def ar1_rows(count=12, sigma=0.004, rho=0.85, seed=5):
+    """Rounds whose noise carries over: noise_i = rho noise_{i-1} + innovation.
+
+    The innovation is scaled by sqrt(1 - rho^2), so the MARGINAL scatter of every
+    reading is exactly `sigma` and the set is directly comparable with
+    `independent_rows` at the same sigma.  Nothing here is "more noise": it is the
+    same amount of noise, arriving in a correlated order.
+
+    Deterministic from `seed` so a failure is reproducible rather than flaky.
+    """
+    rng = random.Random(seed)
+    innovation = math.sqrt(1.0 - rho * rho)
+    carried = [0.0, 0.0, 0.0, 0.0]
+    offsets = [0.05 * (index / (count - 1) - 0.5) for index in range(count)]
+    rows = []
+    for offset in offsets:
+        tz = TRUTH["TZ"] + offset
+        ay = TRUTH["AY"] + offset * 0.5
+        az = TRUTH["AZ"] - offset * 0.3
+        predicted = predict_readings(TRUTH, {"TZ": tz, "AY": ay, "AZ": az})
+        carried = [
+            rho * previous + rng.gauss(0, sigma) * innovation for previous in carried
+        ]
+        rows.append(
+            (
+                tz,
+                ay,
+                az,
+                127.0,
+                predicted["A1"] + carried[0],
+                predicted["A2"] + carried[1],
+                predicted["B1"] + carried[2],
+                predicted["B2"] + carried[3],
+            )
+        )
+    return rows
+
+
+def independent_rows(count=12, sigma=0.004, seed=5):
+    """The same rounds with the same marginal sigma and NO carry-over.
+
+    The control for `ar1_rows`.  Any difference in what the estimator reports
+    between the two is attributable to the ordering alone.
+    """
+    rng = random.Random(seed)
+    offsets = [0.05 * (index / (count - 1) - 0.5) for index in range(count)]
+    rows = []
+    for offset in offsets:
+        tz = TRUTH["TZ"] + offset
+        ay = TRUTH["AY"] + offset * 0.5
+        az = TRUTH["AZ"] - offset * 0.3
+        predicted = predict_readings(TRUTH, {"TZ": tz, "AY": ay, "AZ": az})
+        rows.append(
+            (
+                tz,
+                ay,
+                az,
+                127.0,
+                predicted["A1"] + rng.gauss(0, sigma),
+                predicted["A2"] + rng.gauss(0, sigma),
+                predicted["B1"] + rng.gauss(0, sigma),
+                predicted["B2"] + rng.gauss(0, sigma),
+            )
+        )
+    return rows
+
+
+class TestSerialCorrelationBetweenRounds(unittest.TestCase):
+    """DEFECT: rounds that carried each other's error were reported as independent.
+
+    Every interval this module reports divides a variance by the number of rounds,
+    which is only honest if the rounds are independent measurements (GUM JCGM
+    100:2008 sec. 4.2).  A machine still warming, or a fixture still settling, gives
+    AR(1) noise across rounds instead, and then N rounds carry the information of
+    fewer than N.
+
+    Measured before the fix, 40 trials at eight rounds and 5 microns of noise
+    against a nominal 95%: coverage 0.50/0.42/0.60 on TZ/AY/AZ, with 40% of those
+    runs still graded trustworthy.  The reported standard error understated the
+    true spread of the fitted values by 2.9x.
+
+    The reason it was invisible is the subject of the first test below, and it is
+    the whole point of this class: the checks that already existed moved the WRONG
+    WAY, so the defect could not be reached by retuning any of them.
+    """
+
+    def test_the_existing_checks_do_not_get_worse_on_correlated_data(self):
+        """Why a new statistic was needed rather than a tighter threshold.
+
+        The fit for each axis is a weighted mean of the per-round estimates, so a
+        correlated component common to every round is absorbed into that mean.  What
+        is left in the residuals is the INNOVATION, which is smaller than the
+        marginal noise by sqrt(1 - rho^2).  So chi-square and the
+        reproducibility ratio both IMPROVE as the data get worse.
+
+        This test pins that inversion.  If a future change makes the residual-based
+        statistics respond correctly to serial correlation, this will fail, and the
+        autocorrelation machinery may then be simplified.
+        """
+        correlated = estimate_master_data(build(ar1_rows())).validation
+        independent = estimate_master_data(build(independent_rows())).validation
+
+        self.assertLessEqual(
+            correlated["consistency"]["reduced_chi_square"],
+            independent["consistency"]["reduced_chi_square"],
+            "chi2/dof is expected to be no worse on correlated data, which is "
+            "exactly why it cannot be used to detect it",
+        )
+        self.assertLessEqual(
+            correlated["variance_components"]["ratio"],
+            independent["variance_components"]["ratio"],
+            "the reproducibility ratio is expected to be no worse on correlated "
+            "data, for the same reason",
+        )
+
+    def test_correlated_rounds_are_detected(self):
+        """The mechanism: lag-1 ordering, which is where the evidence actually is."""
+        serial = estimate_master_data(build(ar1_rows())).validation[
+            "serial_correlation"
+        ]
+        self.assertTrue(serial["assessed"])
+        self.assertGreater(serial["lag1"], serial["gate"])
+        self.assertGreater(serial["rho"], 0.0)
+        self.assertLess(
+            serial["effective_rounds"],
+            len(ar1_rows()),
+            "correlated rounds must be worth fewer than their count",
+        )
+
+    def test_intervals_widen_on_correlated_data(self):
+        """The fix: the reported uncertainty reflects the lost independence."""
+        correlated = estimate_master_data(build(ar1_rows()))
+        independent = estimate_master_data(build(independent_rows()))
+
+        for name in PARAMETERS:
+            wide = correlated.interval95[name]
+            narrow = independent.interval95[name]
+            self.assertGreater(
+                wide[1] - wide[0],
+                narrow[1] - narrow[0],
+                f"{name}: the interval on correlated rounds must be wider than on "
+                f"independent rounds of the same marginal noise",
+            )
+
+    def test_the_widening_is_the_effective_sample_size_correction(self):
+        """Not an arbitrary multiplier: sqrt((1 + rho)/(1 - rho)) on N rounds."""
+        estimate = estimate_master_data(build(ar1_rows()))
+        serial = estimate.validation["serial_correlation"]
+        rho = serial["rho"]
+        self.assertAlmostEqual(
+            serial["variance_inflation"], (1.0 + rho) / (1.0 - rho), places=12
+        )
+        self.assertAlmostEqual(
+            serial["effective_rounds"],
+            len(ar1_rows()) / serial["variance_inflation"],
+            places=12,
+        )
+
+    def test_the_floor_is_built_from_within_round_repeatability(self):
+        """Deliberate: the between-round spread is attenuated, the drift is not.
+
+        Under serial correlation the between-round sample SD is taken about a mean
+        that has already absorbed the correlated part, so it understates.  A round's
+        own drift is unaffected, because its two zero readings are close enough in
+        time to share the offset and cancel it.
+        """
+        estimate = estimate_master_data(build(ar1_rows()))
+        serial = estimate.validation["serial_correlation"]
+        components = estimate.validation["variance_components"]
+        repeatability = components["repeatability"]
+        inflation = serial["variance_inflation"]
+        count = len(ar1_rows())
+        for name in PARAMETERS:
+            expected = (
+                repeatability
+                * MODE_NOISE_GAIN[MODES[name]]
+                * math.sqrt(inflation / count)
+            )
+            self.assertAlmostEqual(serial["floor"][name], expected, places=12)
+
+    def test_independent_data_is_never_called_unstable(self):
+        """False-positive guard, on the decision that actually costs the operator.
+
+        Two thresholds, two costs.  Widening a bar on weak evidence is cheap
+        insurance; declaring the set unstable is a much stronger claim, so it needs
+        a stronger threshold.  This pins the strong one: honest rounds must never
+        FAIL the independence check, across seeds and sizes.
+
+        The gate that only widens the bar is deliberately looser and does fire
+        occasionally on independent data -- measured at 7-25% depending on N.  That
+        is priced in and checked separately below: it costs a slightly wider
+        interval, not a verdict.
+        """
+        for count, seed in ((12, 5), (8, 17), (8, 23), (12, 31), (20, 41), (6, 59)):
+            rows = independent_rows(count=count, seed=seed)
+            estimate = estimate_master_data(build(rows))
+            serial = estimate.validation["serial_correlation"]
+            self.assertTrue(
+                serial["independent"],
+                f"N={count} seed={seed}: independent rounds were called "
+                f"correlated: {serial['reading']}",
+            )
+            check = next(
+                entry
+                for entry in estimate.validation["verdict"]["checks"]
+                if entry["name"] == "Rounds are independent of each other"
+            )
+            self.assertTrue(check["pass"], f"N={count} seed={seed}: {check['detail']}")
+
+    def test_a_set_below_the_gate_is_left_exactly_alone(self):
+        """Gated, not shrunk: below the gate the factor is 1.0, not merely near it.
+
+        This is the property that keeps well-behaved sets from paying for the check.
+        A shrunken point estimate would widen every interval a little, including the
+        ones that were already right.
+        """
+        rows = independent_rows(count=8, seed=17)
+        estimate = estimate_master_data(build(rows))
+        serial = estimate.validation["serial_correlation"]
+        self.assertLessEqual(serial["lag1"], serial["gate"])
+        self.assertEqual(serial["rho"], 0.0)
+        self.assertEqual(serial["variance_inflation"], 1.0)
+        self.assertEqual(
+            serial["effective_rounds"],
+            float(estimate.test_cases_used),
+            "every round must still count as one",
+        )
+        for name in PARAMETERS:
+            self.assertEqual(serial["floor"][name], 0.0)
+        self.assertFalse(
+            estimate.validation["correlation_floor"]["floored"],
+            "no axis should have been widened",
+        )
+
+    def test_a_widened_set_below_the_verdict_threshold_still_passes(self):
+        """The middle band: pay for the doubt in the interval, not in the grade."""
+        rows = independent_rows(count=12, seed=5)
+        estimate = estimate_master_data(build(rows))
+        serial = estimate.validation["serial_correlation"]
+        # This particular set clears the widening gate without clearing the
+        # verdict threshold, which is the band this test exists to cover.
+        self.assertGreater(serial["lag1"], serial["gate"])
+        self.assertGreater(serial["rho"], 0.0)
+        self.assertTrue(
+            serial["independent"],
+            "a hint of correlation must not fail the check on its own",
+        )
+
+    def test_the_check_reaches_the_verdict(self):
+        estimate = estimate_master_data(build(independent_rows()))
+        check = next(
+            entry
+            for entry in estimate.validation["verdict"]["checks"]
+            if entry["name"] == "Rounds are independent of each other"
+        )
+        self.assertTrue(check["pass"])
+        self.assertTrue(check["assessed"])
+
+    def test_too_few_rounds_is_not_assessed_rather_than_passed(self):
+        """A statistic that cannot be formed is not evidence for the answer.
+
+        Five rounds is the estimator's own minimum, so this is tested by calling the
+        helper directly rather than through a set the fit would refuse.
+        """
+        rows = independent_rows(count=5, seed=3)
+        usable = [
+            (position, trial, decompose_readings(
+                trial.readings.A1,
+                trial.readings.A2,
+                trial.readings.B1,
+                trial.readings.B2,
+            ), {name: getattr(trial.master, name) for name in PARAMETERS})
+            for position, trial in enumerate(build(rows)[:4], start=1)
+        ]
+        serial = _serial_correlation(usable, repeatability=0.004)
+        self.assertFalse(serial["assessed"])
+        self.assertIsNone(serial["gate"])
+        self.assertTrue(serial["independent"])
+        self.assertEqual(serial["variance_inflation"], 1.0)
+
+    def test_an_exact_fit_is_answered_not_declined(self):
+        """No scatter means nothing for correlation to understate.
+
+        On a set that reproduces itself to within the indicator's resolution the
+        interval comes from the resolution floor, not from dividing a spread by N,
+        so serial correlation cannot make it too narrow.  That is a real answer, and
+        marking it "not assessed" demoted exactly-fitting sets to provisional.
+        """
+        rows = []
+        for offset in (0.0, 0.02, -0.015, 0.01, -0.005, 0.025, -0.02, 0.015):
+            loaded = {
+                "TZ": TRUTH["TZ"] + offset,
+                "AY": TRUTH["AY"] + offset * 0.5,
+                "AZ": TRUTH["AZ"] - offset * 0.3,
+            }
+            predicted = predict_readings(TRUTH, loaded)
+            rows.append(
+                (
+                    loaded["TZ"],
+                    loaded["AY"],
+                    loaded["AZ"],
+                    127.0,
+                    predicted["A1"],
+                    predicted["A2"],
+                    predicted["B1"],
+                    predicted["B2"],
+                )
+            )
+        serial = estimate_master_data(build(rows)).validation["serial_correlation"]
+        self.assertTrue(serial["assessed"])
+        self.assertTrue(serial["independent"])
+        self.assertIsNone(serial["lag1"])
 
 
 class TestCrossValidation(unittest.TestCase):

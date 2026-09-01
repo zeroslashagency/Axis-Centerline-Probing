@@ -243,7 +243,7 @@ Eight checks; any red pulls grade down. `signs` (ratio≥10, |v|≥0.01mm) and `
 - **Unit:** `PYTHONPATH=. /opt/homebrew/Cellar/python@3.12/3.12.13_4/bin/python3.12 -m unittest discover -s tests -v` — 285 tests, include `test_signs`, `test_convention`, `test_estimator`, `test_simulation` Monte Carlo coverage checks (88-92% at 95% nominal after dof fix).
 - **API:** `PYTHONPATH=. /opt/homebrew/Cellar/python@3.12/3.12.13_4/bin/python3.12 -m src.api.server` then `curl -X POST localhost:5001/api/v2/estimate` with signed batch — negative in → negative out, mixed-sign → `signs.consistent=false` headline.
 - **UI:** load `web/index.html`, paste `−607,681`, `−607.681` (unicode), `+0.013 mm` into TZ/R/A1 cells, assert `input.value` preserves sign and `collectAllRows()` keeps it as `"-607.681"` string.
-- **Visual:** `node tests/integration/visual_check.mjs` writes `.verify/` screenshots; confirm entry cells show minus, no clipping at 390px viewport.
+- **Visual:** `node tests/integration/smoke_browser.mjs` (manual) checks console errors, chart geometry and 390px overflow; confirm entry cells show minus by eye.
 - **Monte Carlo:** `PYTHONPATH=. tests/simulation/run_study.py` for clean/1-outlier/2-outlier/poor-repeatability bands.
 
 ---

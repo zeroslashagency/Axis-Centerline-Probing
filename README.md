@@ -105,7 +105,7 @@ deployment should not be public use Vercel's Deployment Protection.
 ```bash
 PYTHONPATH=. python3 -m unittest discover -s tests   # 285 tests as of this writing, grows over time
 node tests/integration/test_calibrator_ui.mjs        # 258 checks as of this writing, needs the server
-node tests/integration/visual_check.mjs              # 139 checks as of this writing, needs headless Chrome
+node tests/integration/smoke_browser.mjs             # manual, needs headless Chrome on port 9333
 ```
 
 The UI tests load the real front-end modules into a DOM stub built from the
@@ -127,7 +127,8 @@ src/calibration/       all the maths
   solver.py            single-round correction control law
   service.py           workflow layer
   store.py             run persistence
-  api.py               Flask blueprint at /api/v2
+  routes.py            Flask blueprint at /api/v2
+  api.py               deprecated re-export shim for routes.py
 web/                   the front-end (no build step)
 ```
 

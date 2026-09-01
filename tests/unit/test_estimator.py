@@ -13,6 +13,8 @@ import math
 import unittest
 
 from src.calibration.estimator import (
+    CONVENTION_LEVERAGE_MIN,
+    DUAL_FIT_SSR_RATIO_THRESHOLD,
     HUBER_K,
     MIN_CASES_FOR_OUTLIER_FLAG,
     MIN_TEST_CASES,
@@ -569,6 +571,529 @@ class TestHistoricalData(unittest.TestCase):
         first = estimate_master_data(self._trials())
         second = estimate_master_data(self._trials())
         self.assertEqual(first.master, second.master)
+
+
+class TestDualFitSignGate(unittest.TestCase):
+    """The differential-sign gate must test what it claims and nothing else.
+
+    A swapped A2/B1 pair is the estimator's worst blind spot: the drift mode is
+    untouched, chi2/dof stays near 1, and leave-one-out passes, so a wrong AZ
+    grades trustworthy.  These tests pin the gate's preconditions, because a gate
+    that fires without evidence is as harmful as one that never fires.
+    """
+
+    TRUTH = {"TZ": 607.681, "AY": 280.405, "AZ": 407.518}
+
+    # Period-4 noise: repeats rather than trends, so it never looks like drift.
+    NOISE = [
+        (0.000, 0.002, -0.001, 0.001),
+        (0.001, -0.002, 0.002, 0.000),
+        (0.000, 0.001, -0.002, 0.001),
+        (-0.001, 0.002, 0.001, -0.001),
+    ]
+
+    def _rounds(self, loaded_values, flip=False, noisy=True):
+        """Build rounds from loaded values, optionally with A2/B1 swapped."""
+        trials = []
+        for index, loaded in enumerate(loaded_values):
+            common = loaded["TZ"] - self.TRUTH["TZ"]
+            symmetry = loaded["AY"] - self.TRUTH["AY"]
+            differential = loaded["AZ"] - self.TRUTH["AZ"]
+            a1 = common + symmetry
+            a2 = common - differential - symmetry
+            b1 = common + differential - symmetry
+            b2 = common + symmetry
+            if noisy:
+                noise = self.NOISE[index % len(self.NOISE)]
+                a1 += noise[0]
+                a2 += noise[1]
+                b1 += noise[2]
+                b2 += noise[3]
+            if flip:
+                a2, b1 = b1, a2
+            trials.append(
+                make_trial(
+                    loaded["TZ"], loaded["AY"], loaded["AZ"],
+                    a1=a1, a2=a2, b1=b1, b2=b2,
+                )
+            )
+        return trials
+
+    def _varied_az(self, count, step=0.030):
+        return [
+            {
+                "TZ": self.TRUTH["TZ"],
+                "AY": self.TRUTH["AY"],
+                "AZ": self.TRUTH["AZ"] + step * i,
+            }
+            for i in range(count)
+        ]
+
+    def test_tz_leverage_does_not_licence_a_differential_sign_verdict(self):
+        """100 microns of TZ spread says nothing about the AZ sign.
+
+        The headline leverage ratio is a MAX over the three axes, so gating on it
+        let a set with identical loaded AZ through: the flip was untestable while
+        both flag arms were live on pure noise, which is the one route to failing
+        an answer for no reason at all.
+        """
+        loaded = [
+            {
+                "TZ": self.TRUTH["TZ"] + 0.100 * i / 4.0,
+                "AY": self.TRUTH["AY"],
+                "AZ": self.TRUTH["AZ"],
+            }
+            for i in range(5)
+        ]
+        estimate = estimate_master_data(self._rounds(loaded))
+        convention = estimate.validation["convention"]
+        dual = estimate.validation["dual_fit_sign"]
+
+        self.assertGreaterEqual(
+            convention["leverage_ratio"], CONVENTION_LEVERAGE_MIN,
+            "fixture no longer carries the TZ leverage this test is about",
+        )
+        self.assertLess(convention["leverage_by_axis"]["AZ"], CONVENTION_LEVERAGE_MIN)
+        self.assertFalse(
+            dual["assessed"],
+            "the gate claimed to have tested a differential sign it cannot see",
+        )
+        self.assertFalse(dual["flagged"])
+        self.assertIsNone(dual["ssr_ratio"])
+
+    def test_an_exact_fit_with_too_few_rounds_is_unassessed_not_passed(self):
+        """No statistic could be formed, so there is nothing to pass on.
+
+        Under three rounds the correlation is undefined, and an exact fit leaves
+        the SSR at the floor with no ratio.  Reporting that as a pass counted
+        zero evidence towards "N of M checks passed".
+        """
+        loaded = self._varied_az(2, step=0.050)
+        estimate = estimate_master_data(self._rounds(loaded, noisy=False), min_cases=2)
+        dual = estimate.validation["dual_fit_sign"]
+
+        self.assertIsNone(dual["ssr_ratio"])
+        self.assertIsNone(dual["correlation"])
+        self.assertFalse(
+            dual["assessed"],
+            "a check that measured nothing was reported as assessed",
+        )
+        self.assertFalse(dual["flagged"])
+
+        check = next(
+            c for c in estimate.validation["verdict"]["checks"]
+            if c["name"] == "Differential sign not inverted"
+        )
+        self.assertFalse(check["assessed"])
+        self.assertNotIn(
+            check,
+            [
+                c for c in estimate.validation["verdict"]["checks"]
+                if c["pass"] and c["assessed"]
+            ],
+            "the unmeasured check was counted as evidence for the answer",
+        )
+
+    def test_az_only_ssr_ratio_is_sharper_than_the_all_rows_ratio(self):
+        """The TZ and AY rows are identical under both models, so they dilute.
+
+        The design is identity-diagonal: the fit separates per axis and those
+        rows contribute the same constant to numerator and denominator, pulling
+        the ratio toward 1.0 and blunting the threshold.
+        """
+        trials = self._rounds(self._varied_az(6), flip=True)
+        estimate = estimate_master_data(trials)
+        dual = estimate.validation["dual_fit_sign"]
+        self.assertTrue(dual["assessed"])
+        az_ratio = dual["ssr_ratio"]
+
+        # Recompute the OLD statistic (every row, base weights) on the same fits.
+        all_rows_ratio = self._all_rows_ratio(trials)
+
+        self.assertLess(
+            az_ratio, all_rows_ratio,
+            "the AZ-only ratio is not sharper than the diluted one",
+        )
+        self.assertLess(az_ratio, DUAL_FIT_SSR_RATIO_THRESHOLD)
+
+    def _all_rows_ratio(self, trials):
+        """The pre-fix statistic: weighted SSR over every row of both fits."""
+        from src.calibration.estimator import (
+            MODE_NOISE_GAIN,
+            MODES,
+            _fit_modes,
+            decompose_readings,
+            pooled_sigma,
+        )
+
+        repeatability = pooled_sigma(
+            [t.readings.B2 - t.readings.A1 for t in trials]
+        )
+        sigma_floor = max(0.5 * repeatability, SIGMA_FLOOR)
+
+        rows, targets, sigmas, labels, loaded_az = [], [], [], [], {}
+        for position, trial in enumerate(trials, start=1):
+            modes = decompose_readings(
+                trial.readings.A1, trial.readings.A2,
+                trial.readings.B1, trial.readings.B2,
+                sigma_floor=sigma_floor,
+            )
+            mode_values = modes.to_dict()
+            loaded = {name: float(getattr(trial.master, name)) for name in PARAMETERS}
+            loaded_az[position] = loaded["AZ"]
+            for index, name in enumerate(PARAMETERS):
+                row = [0.0, 0.0, 0.0]
+                row[index] = 1.0
+                rows.append(row)
+                targets.append(loaded[name] - mode_values[MODES[name]])
+                sigmas.append(
+                    max(modes.sigma * MODE_NOISE_GAIN[MODES[name]], SIGMA_FLOOR)
+                )
+                labels.append((position, name))
+
+        flipped = [
+            2.0 * loaded_az[position] - target if name == "AZ" else target
+            for target, (position, name) in zip(targets, labels)
+        ]
+        normal = _fit_modes(rows, targets, sigmas, labels, {})
+        reflected = _fit_modes(rows, flipped, sigmas, labels, {})
+        return reflected.weighted_ssr_all / normal.weighted_ssr_all
+
+    def test_a_genuine_flip_with_real_az_leverage_is_flagged(self):
+        estimate = estimate_master_data(self._rounds(self._varied_az(6), flip=True))
+        dual = estimate.validation["dual_fit_sign"]
+        self.assertTrue(dual["assessed"])
+        self.assertTrue(dual["flagged"], "a swapped A2/B1 set was not caught")
+        self.assertIn("A2/B1 swapped", dual["note"])
+        self.assertNotEqual(estimate.validation["verdict"]["grade"], "trustworthy")
+
+    def test_a_clean_set_with_real_az_leverage_is_not_flagged(self):
+        estimate = estimate_master_data(self._rounds(self._varied_az(6)))
+        dual = estimate.validation["dual_fit_sign"]
+        self.assertTrue(
+            dual["assessed"],
+            "real AZ leverage was present, so the gate should have run",
+        )
+        self.assertFalse(
+            dual["flagged"],
+            f"a clean set was accused of a swapped setup: {dual['note']}",
+        )
+        self.assertGreaterEqual(dual["ssr_ratio"], DUAL_FIT_SSR_RATIO_THRESHOLD)
+
+    def test_every_reported_statistic_is_json_safe(self):
+        """No inf and no NaN: both serialise to literals no JSON parser accepts."""
+        for flip in (False, True):
+            estimate = estimate_master_data(self._rounds(self._varied_az(6), flip=flip))
+            dual = estimate.validation["dual_fit_sign"]
+            for key in ("ssr_ratio", "correlation", "ssr_normal", "ssr_flipped"):
+                value = dual[key]
+                if value is not None:
+                    self.assertTrue(
+                        math.isfinite(value),
+                        f"{key} came back non-finite on flip={flip}",
+                    )
+
+    def test_a_non_self_verifying_set_can_never_grade_trustworthy(self):
+        """Why the separate grade cap on convention leverage was dead code.
+
+        "Convention self-checkable" is pass: False whenever the geometry cannot
+        check itself, which puts at least one entry in `failed`, and a trustworthy
+        grade requires `failed` to be empty.  So the set lands in a provisional or
+        worse branch before any cap could run, and the cap duplicated a decision
+        the checks list already makes.
+        """
+        loaded = [
+            {"TZ": self.TRUTH["TZ"], "AY": self.TRUTH["AY"], "AZ": self.TRUTH["AZ"]}
+            for _ in range(6)
+        ]
+        estimate = estimate_master_data(self._rounds(loaded))
+        verdict = estimate.validation["verdict"]
+        convention = estimate.validation["convention"]
+
+        self.assertFalse(convention["self_verifying"])
+        self.assertFalse(convention["blocked_by_signs"])
+        check = next(
+            c for c in verdict["checks"] if c["name"] == "Convention self-checkable"
+        )
+        self.assertFalse(check["pass"])
+        self.assertNotEqual(verdict["grade"], "trustworthy")
+        self.assertIn(
+            "convention self-checkable",
+            (verdict["headline"] + " " + verdict["detail"]).lower(),
+            "the reason was not named to the operator",
+        )
+
+
+class TestSystematicBiasIsRefused(unittest.TestCase):
+    """The defect: a REPEATABLE error is invisible to every scatter-based check.
+
+    Measured against the independent physics simulator (tests/simulation/machine.py,
+    which never imports the estimator), a 10,000-case sweep graded 1,122 of 9,997
+    answers `trustworthy` while being wrong by more than 25 microns.  Isolating by
+    error source, 60 trials each, 10 rounds, 5 micron dial noise:
+
+        error source              certified-wrong   worst error
+        none (IDEAL)                    0/60              0 um
+        tool length error 30 um        35/60             32 um
+        eccentricity 50 um             15/60             28 um
+        angle stop error 0.2 deg       28/60            338 um
+
+    All three offenders bias every round IDENTICALLY, so they add no round-to-round
+    scatter: chi2/dof stays near 1, reproducibility looks fine, leave-one-out
+    passes.  The intuition is backwards from the usual one -- random error is safe
+    because the tool sees it and widens its intervals, while repeatable error is
+    dangerous precisely because it is invisible to every check built on spread.
+
+    These tests work in mode space rather than through the simulator, because the
+    mode a given physical fault lands on is measured there and asserted here: each
+    test names the fault, the mode it enters, and the magnitude.
+    """
+
+    TRUTH = {"TZ": 607.681, "AY": 280.405, "AZ": 407.518}
+
+    def _rounds(self, bias_common=0.0, bias_symmetry=0.0, bias_differential=0.0,
+                spread=0.010):
+        """Six rounds carrying a CONSTANT bias on the named modes.
+
+        The loaded values are varied about the truth, as an operator's would be,
+        and `spread` is kept deliberately small (10 microns) relative to the biases
+        under test: a bias smaller than the range that was exercised leaves the
+        answer inside that range and is genuinely undetectable from four readings,
+        which is a limit of the physics rather than of the check.  See
+        LOADED_BRACKET_SIGMA.
+
+        A small repeating jitter keeps the drift mode non-degenerate so the pooled
+        sigma is a measured number rather than the floor.
+        """
+        trials = []
+        for index, step in enumerate((-1.0, -0.6, -0.2, 0.2, 0.6, 1.0)):
+            loaded = {
+                "TZ": self.TRUTH["TZ"] + spread * step,
+                "AY": self.TRUTH["AY"] - spread * step,
+                "AZ": self.TRUTH["AZ"] + spread * step,
+            }
+            common = loaded["TZ"] - self.TRUTH["TZ"] + bias_common
+            symmetry = loaded["AY"] - self.TRUTH["AY"] + bias_symmetry
+            differential = loaded["AZ"] - self.TRUTH["AZ"] + bias_differential
+            jitter = 0.0005 * ((index % 3) - 1)
+            trials.append(
+                make_trial(
+                    loaded["TZ"], loaded["AY"], loaded["AZ"],
+                    a1=common + symmetry + jitter,
+                    a2=common - differential - symmetry + jitter,
+                    b1=common + differential - symmetry + jitter,
+                    b2=common + symmetry + jitter,
+                )
+            )
+        return trials
+
+    def _bracket_check(self, estimate):
+        return next(
+            check
+            for check in estimate.validation["verdict"]["checks"]
+            if check["name"] == "Answer sits inside the values actually tried"
+        )
+
+    def test_clean_data_is_still_certified(self):
+        """The false-positive guard: honest data must still be usable.
+
+        A tool that refuses everything drives the dishonest rate to zero and is
+        worthless, because the operator stops reading it.  This is the test that
+        stops the bias checks from being tightened into that.
+        """
+        estimate = estimate_master_data(self._rounds())
+
+        for name in PARAMETERS:
+            self.assertAlmostEqual(
+                estimate.master[name], self.TRUTH[name], places=4,
+                msg=f"{name} should be recovered exactly on unbiased data",
+            )
+        self.assertTrue(
+            self._bracket_check(estimate)["pass"],
+            "clean data was flagged as sitting outside its own loaded range",
+        )
+        self.assertEqual(
+            estimate.validation["verdict"]["grade"], "trustworthy",
+            "clean data must still be certified, or the tool is useless",
+        )
+
+    def test_a_constant_tool_length_error_is_refused_not_certified(self):
+        """DEFECT 1: a tool error that never moves defeats the tool-geometry check.
+
+        A wrong reference tool length is perfectly aliased with TZ -- it shifts all
+        four readings equally, which is exactly the common mode -- and the estimator
+        already knows this, refusing to fit R and reporting only its correlation
+        with the common mode.  But that check asks whether R MOVED.  A tool measured
+        once and reused is constant across every round, so there is no correlation
+        to find, `spread` is zero, and "Tool geometry held still" passes on its
+        merits: the geometry WAS held still, at the wrong value.
+
+        30 microns of constant tool error, and the bias lands entirely on TZ.
+        """
+        estimate = estimate_master_data(self._rounds(bias_common=0.030))
+
+        self.assertAlmostEqual(
+            estimate.master["TZ"] - self.TRUTH["TZ"], -0.030, places=4,
+            msg="the tool error should land wholly on TZ via the common mode",
+        )
+        self.assertAlmostEqual(
+            estimate.master["AZ"], self.TRUTH["AZ"], places=4,
+            msg="a common-mode bias must not touch the differential",
+        )
+
+        # The point of the defect: the scatter-based checks see nothing wrong.
+        consistency = estimate.validation["consistency"]
+        self.assertTrue(
+            consistency["consistent"],
+            "chi2/dof is expected to look FINE here -- that is the defect",
+        )
+
+        check = self._bracket_check(estimate)
+        self.assertTrue(check["assessed"])
+        self.assertFalse(
+            check["pass"],
+            "a 30 um constant tool error was certified: this is the defect",
+        )
+        self.assertIn("TZ", estimate.validation["loaded_bracket"]["axes_outside"])
+        self.assertNotEqual(estimate.validation["verdict"]["grade"], "trustworthy")
+
+    def test_an_eccentric_feature_is_refused_not_certified(self):
+        """DEFECT 2: the +/-90 differencing does not cancel eccentricity.
+
+        The documentation claims the halved difference cancels a once-per-rev term.
+        Measured against the independent simulator, a 50 micron eccentric feature
+        enters the differential as `eccentricity_mm * cos(phase)`:
+
+            phase deg     differential um
+                 0                  0.0
+                30                -25.0
+                90                -50.0
+
+        So it cancels only at 90 and 270 degrees and leaks FULLY at phase zero.  A
+        50 micron eccentric feature therefore puts up to 50 microns straight into
+        AZ on an otherwise perfect machine, identically every round.
+        """
+        estimate = estimate_master_data(self._rounds(bias_differential=0.050))
+
+        self.assertAlmostEqual(
+            estimate.master["AZ"] - self.TRUTH["AZ"], -0.050, places=4,
+            msg="the eccentric term should land wholly on AZ via the differential",
+        )
+
+        consistency = estimate.validation["consistency"]
+        self.assertTrue(
+            consistency["consistent"],
+            "chi2/dof is expected to look FINE here -- that is the defect",
+        )
+
+        check = self._bracket_check(estimate)
+        self.assertTrue(check["assessed"])
+        self.assertFalse(
+            check["pass"],
+            "a 50 um eccentric feature was certified: this is the defect",
+        )
+        self.assertIn("AZ", estimate.validation["loaded_bracket"]["axes_outside"])
+        self.assertNotEqual(estimate.validation["verdict"]["grade"], "trustworthy")
+
+    def test_an_angular_stop_error_is_refused_not_certified(self):
+        """DEFECT 3: the mode basis never corrects for the actual station angles.
+
+        The estimator assumes stations at exactly 0/-90/+90.  Measured against the
+        independent simulator, a 0.2 degree stop error on the +/-90 pair enters
+        scaled by the lever arm and lands on the common and symmetry modes with
+        OPPOSITE signs, leaving the differential untouched:
+
+            lever arm    common mode    symmetry mode    differential
+              50 mm        -87.3 um        +87.3 um           0.0 um
+             200 mm       -349.1 um       +349.1 um           0.0 um
+
+        So TZ and AY are corrupted while AZ -- the axis the halved difference is
+        built for -- comes out clean.  `models.py` records the per-station angle and
+        warns past ANGLE_TOLERANCE_DEG, but nothing downstream ever read it.
+
+        This models the 50 mm case: 87 microns, the same every round.
+        """
+        estimate = estimate_master_data(
+            self._rounds(bias_common=-0.087, bias_symmetry=0.087)
+        )
+
+        self.assertAlmostEqual(
+            estimate.master["TZ"] - self.TRUTH["TZ"], 0.087, places=4,
+            msg="a stop error should bias TZ through the common mode",
+        )
+        self.assertAlmostEqual(
+            estimate.master["AZ"], self.TRUTH["AZ"], places=4,
+            msg="a stop error leaves the differential, and so AZ, untouched",
+        )
+
+        consistency = estimate.validation["consistency"]
+        self.assertTrue(
+            consistency["consistent"],
+            "chi2/dof is expected to look FINE here -- that is the defect",
+        )
+
+        check = self._bracket_check(estimate)
+        self.assertTrue(check["assessed"])
+        self.assertFalse(
+            check["pass"],
+            "an 87 um angular stop error was certified: this is the defect",
+        )
+        self.assertNotEqual(estimate.validation["verdict"]["grade"], "trustworthy")
+
+    def test_a_recorded_off_station_angle_is_reported(self):
+        """The recorded angles models.py already validates now reach the verdict.
+
+        `Readings.angles` and `off_nominal_stations()` existed and were validated
+        against ANGLE_TOLERANCE_DEG, but no consumer looked at the result, so a
+        violated precondition reached the operator as silence.
+        """
+        trials = self._rounds()
+        payload = trials[2].readings
+        moved = type(payload)(
+            tool_output=payload.tool_output,
+            A1=payload.A1, A2=payload.A2, B1=payload.B1, B2=payload.B2,
+            angles={"A1": 0.0, "A2": -90.0, "B1": 90.35, "B2": 0.0},
+        )
+        trials[2] = type(trials[2])(
+            machine=trials[2].machine,
+            master=trials[2].master,
+            readings=moved,
+            label=trials[2].label,
+        )
+
+        estimate = estimate_master_data(trials)
+        stations = estimate.validation["station_angles"]
+
+        self.assertTrue(stations["assessed"])
+        self.assertFalse(stations["on_station"])
+        self.assertIn(3, stations["rounds_off_station"])
+        self.assertAlmostEqual(stations["worst_deviation_deg"], 0.35, places=6)
+
+        check = next(
+            c for c in estimate.validation["verdict"]["checks"]
+            if c["name"] == "Stations probed on 0/-90/+90"
+        )
+        self.assertFalse(check["pass"])
+        self.assertNotEqual(estimate.validation["verdict"]["grade"], "trustworthy")
+
+    def test_the_bias_checks_do_not_fire_on_a_locked_axis(self):
+        """A locked axis was never fitted, so no bias can have displaced it."""
+        from src.calibration.estimator import AxisLocks
+
+        locked_at = self.TRUTH["AZ"] + 0.080
+        estimate = estimate_master_data(
+            self._rounds(), locks=AxisLocks(AZ=locked_at)
+        )
+
+        entry = estimate.validation["loaded_bracket"]["by_axis"]["AZ"]
+        self.assertTrue(entry["locked"])
+        self.assertFalse(
+            entry["assessed"],
+            "a locked axis must not be judged for extrapolation: it was not fitted",
+        )
+        self.assertNotIn(
+            "AZ", estimate.validation["loaded_bracket"]["axes_outside"]
+        )
 
 
 def _synthesise(loaded, truth):

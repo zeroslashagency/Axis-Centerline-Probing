@@ -11,7 +11,6 @@ import {
     deviationChart,
     escapeHtml,
     estimatePanel,
-    resultCard,
     runSummary,
     trialRow,
 } from './render.js';
@@ -139,8 +138,9 @@ export class CalibratorApp {
         on('btn-calculate', 'click', () => this.calculateBatch());
         on('btn-export', 'click', () => this.exportCsv());
 
-        // Geometry lock UI removed — 8-only mode. Backend still accepts locks for API compat,
-        // but the table never sends them. Listeners kept as no-ops if elements absent.
+        // Geometry lock UI removed — 8-only mode. There are no lock listeners
+        // here any more: the table never sends locks, and api.js keeps its
+        // optional locks/tool_lock parameters only for backend API compat.
 
         // The adjust module is delegated because its inputs are rendered after a
         // fit lands: binding them directly would attach listeners to elements that
@@ -218,10 +218,27 @@ export class CalibratorApp {
                 event.preventDefault?.();
 
                 const normalised = normaliseNumericPaste(pasted);
-                // Anything that is still not a number is left as an empty box, so
-                // the existing validation path names the cell instead of this
-                // handler inventing a second error channel.
-                input.value = normalised === null ? '' : normalised;
+                if (normalised === null) {
+                    // Clearing the cell here used to make a refused paste look
+                    // exactly like a cell nobody had filled in yet, and a whole
+                    // row pasted that way was dropped as blank with the fit still
+                    // presented as complete. So: keep whatever was in the box,
+                    // mark it with the same field-error styling the server-side
+                    // validation path uses, and say so out loud.
+                    input.classList.add('border-red-500/50');
+                    input.setAttribute('aria-invalid', 'true');
+                    const label = input.getAttribute('data-field') || 'cell';
+                    this.toast(
+                        `Pasted "${pasted.trim()}" is not a plain number, so ` +
+                        `${label.toUpperCase()} was left as it was. Check the ` +
+                        `decimal separator and the sign, then key it in.`,
+                        'error'
+                    );
+                    return;
+                }
+                input.classList.remove('border-red-500/50');
+                input.removeAttribute('aria-invalid');
+                input.value = normalised;
                 this.dispatchInput(input);
             });
 
@@ -231,19 +248,42 @@ export class CalibratorApp {
             // sees the sign move to the front immediately. Leading "+" is
             // stripped, unicode minus is normalised, and a lone "-" is left
             // alone so the minus key still works while typing.
+            //
+            // This path also has to agree with the paste path. It used to be
+            // laxer, and the two disagreeing is its own defect: typed "1e3"
+            // reached the server, which coerced it to 1000.0, and typed "٥"
+            // arrived as 5.0, while the identical paste was refused. Anything
+            // that cannot become a plain ASCII decimal is marked here the same
+            // way a refused paste is.
             tbody.addEventListener('input', (event) => {
                 const input = event.target;
                 if (!input || input.tagName !== 'INPUT') return;
                 if (!input.getAttribute?.('data-field')) return;
                 const raw = input.value;
+                // A lone sign is a real intermediate state: the minus key has to
+                // keep working as the first keystroke.
                 if (raw === '-' || raw === '+' || raw === '−' || raw === '–' || raw === '—') return;
+
                 const fixed = normaliseTrailingSign(raw);
                 if (fixed !== null && fixed !== raw) {
-                    const pos = input.selectionStart;
                     input.value = fixed;
                     // Keep cursor at end after flipping sign
                     try { input.setSelectionRange(fixed.length, fixed.length); } catch {}
                     // Do not re-dispatch — we are already inside input
+                }
+
+                const current = input.value;
+                // A partial entry ("", "1.", "-1.") must stay typable, so only
+                // content that can no longer become a plain decimal is flagged.
+                // Unicode digits and scientific notation both fail this test and
+                // both used to reach the server as a different number.
+                const settled = current === '' || isTypableDecimalPrefix(current);
+                if (settled) {
+                    input.classList.remove('border-red-500/50');
+                    input.removeAttribute('aria-invalid');
+                } else {
+                    input.classList.add('border-red-500/50');
+                    input.setAttribute('aria-invalid', 'true');
                 }
             });
         }
@@ -295,21 +335,6 @@ export class CalibratorApp {
         } catch (error) {
             this.toast(error.message, 'error');
         }
-    }
-
-    async loadRun(runId) {
-        const run = await this.api.getRun(runId);
-        this.runId = run.run_id;
-        this.run = run;
-        this.storage.setItem(STORAGE_KEY, run.run_id);
-        this.renderRunState();
-        return run;
-    }
-
-    async refreshRun() {
-        if (!this.runId) return;
-        this.run = await this.api.getRun(this.runId);
-        this.renderRunState();
     }
 
     // -- row management ----------------------------------------------------- #
@@ -384,9 +409,20 @@ export class CalibratorApp {
         
         return `
 <tr data-row-id="${rowId}">
-    <td class="py-2 px-2"><input type="text" inputmode="decimal" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="-607.681" aria-label="Loaded delta TZ in mm, signed" class="${inputClass}" data-field="tz"></td>
-    <td class="py-2 px-2"><input type="text" inputmode="decimal" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="280.405" aria-label="Loaded delta AY in mm, signed" class="${inputClass}" data-field="ay"></td>
-    <td class="py-2 px-2"><input type="text" inputmode="decimal" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="-407.518" aria-label="Loaded delta AZ in mm, signed" class="${inputClass}" data-field="az"></td>
+    <!-- Placeholders are NEGATIVE on purpose. Hurco's own "Alternate 5-Axis
+         Trunnion Centerline Procedure" works an example with PART KINEMATICS Z
+         REFERENCE = -23.9851 in (about -609 mm), and WinMax documents Rotary
+         Centerline X/Y/Z as "the machine coordinate for the center of
+         rotation" -- an absolute machine position, not an error or a
+         correction. On a VMC the table sits far below Z home, so that
+         coordinate is a large negative number. The 2014 shop sheet in
+         tests/fixtures records 607.681 without a sign, which is a hand-logged
+         magnitude, not a contradiction. Key what the control shows, sign
+         included; the estimator itself is sign-agnostic and only requires that
+         one batch be internally consistent. -->
+    <td class="py-2 px-2"><input type="text" inputmode="decimal" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="-607.681" aria-label="Loaded TZ in mm, signed, exactly as the control shows it" class="${inputClass}" data-field="tz"></td>
+    <td class="py-2 px-2"><input type="text" inputmode="decimal" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="280.405" aria-label="Loaded AY in mm, signed, exactly as the control shows it" class="${inputClass}" data-field="ay"></td>
+    <td class="py-2 px-2"><input type="text" inputmode="decimal" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="-407.518" aria-label="Loaded AZ in mm, signed, exactly as the control shows it" class="${inputClass}" data-field="az"></td>
     <td class="py-2 px-2"><input type="text" inputmode="decimal" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="127.005" aria-label="Tool input R in mm" class="${inputClass}" data-field="r"></td>
     <td class="py-2 px-2"><input type="text" inputmode="decimal" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="0.000" aria-label="Reading A1 in mm, at 0 degrees" class="${inputClass}" data-field="a1"></td>
     <td class="py-2 px-2"><input type="text" inputmode="decimal" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="0.000" aria-label="Reading A2 in mm, at minus 90 degrees" class="${inputClass}" data-field="a2"></td>
@@ -484,10 +520,12 @@ export class CalibratorApp {
     }
 
     // -- locks -------------------------------------------------------------- #
-    // dead lock UI removed - backend compat only: api.js still accepts
-    // locks/tool_lock for compat, but 8-only mode has no lock-* DOM.
-    // These stubs remain so legacy callers do not throw; they return
-    // unlocked values and never touch the DOM.
+    // The lock UI is gone (8-only mode): there is no lock-* DOM and the table
+    // never sends locks. These three are kept ONLY because
+    // tests/integration/test_calibrator_ui.mjs still asserts against them as the
+    // record that 8-only mode reports nothing locked. They return unlocked
+    // values and never touch the DOM. Delete them together with those
+    // assertions, not before, or that suite throws.
     collectLocks() { return { TZ: null, AY: null, AZ: null }; }
     collectToolLock() { return null; }
     renderLockStatus() {}
@@ -538,8 +576,10 @@ export class CalibratorApp {
         }
 
         try {
-            // 8-only: no locks from UI — backend still accepts them for API compat
-            const result = await this.api.estimate(payload, null, null);
+            // 8-only: no locks from UI. api.js's estimate(testCases, locks=null,
+            // toolLock=null) already defaults both, so the explicit nulls added
+            // nothing and are dropped; the signature itself is unchanged.
+            const result = await this.api.estimate(payload);
             this.estimateResult = result;
             if (result.toolkit) {
                 this.conventions = { ...DEFAULT_CONVENTIONS, ...result.toolkit };
@@ -887,7 +927,26 @@ export class CalibratorApp {
 
 /**
  * Handle trailing sign: "607-" → "-607", "607+" → "607", "607.681 -" → "-607.681".
- * Shop habit is to key digits then tap -/+. Returns fixed string or null if no trailing sign.
+ *
+ * Shop habit is to key the digits and then tap -/+, so the LAST keystroke is the
+ * statement of intent. The rule, exactly:
+ *
+ *   - a trailing '-' makes the value negative;
+ *   - a trailing '+' makes it positive;
+ *   - the trailing sign decides the sign and never touches the magnitude;
+ *   - a leading sign that AGREES with the trailing one is redundant and is
+ *     simply absorbed ("-607-" → "-607");
+ *   - a leading sign that CONFLICTS with the trailing one ("-607+", "+607-") is
+ *     ambiguous: the operator either changed their mind or mis-keyed, and there
+ *     is no reading of it that is safe to assume. Return null so the cell is
+ *     rejected and re-keyed.
+ *
+ * This function previously returned a bare magnitude for a trailing '+', so
+ * "-607+" came back as "607" -- a silent sign flip on the very feature added for
+ * this habit. A sign is never inferred here, only stated or refused.
+ *
+ * Returns the fixed string, or null when there is no trailing sign at all or the
+ * two signs conflict.
  */
 export function normaliseTrailingSign(text) {
     let v = String(text ?? '').replace(/[−–—]/g, '-').trim();
@@ -895,12 +954,26 @@ export function normaliseTrailingSign(text) {
     // number + trailing -/+  (allow optional leading sign, spaces around)
     const m = v.match(/^([+-]?)\s*(\d+(\.\d*)?|\.\d+)\s*([-+])\s*$/);
     if (m) {
+        const lead = m[1];
         const num = m[2];
         const trail = m[4];
-        if (trail === '-') return '-' + num;
-        return num; // trailing + -> positive
+        // Conflicting signs are ambiguous input, not a value to guess at.
+        if (lead && lead !== trail) return null;
+        return trail === '-' ? `-${num}` : num;
     }
     return null;
+}
+
+/**
+ * True when `text` is still on its way to becoming a valid plain decimal.
+ *
+ * Used by the live typed path so a half-keyed entry is not fought mid-stroke:
+ * "", "-", "1.", ".", "-." and "-1." all have to stay in the box. Anything this
+ * rejects cannot become a plain decimal no matter what is typed next, which is
+ * the point at which the typed path is allowed to act.
+ */
+function isTypableDecimalPrefix(text) {
+    return /^-?\d*(\.\d*)?$/.test(String(text ?? ''));
 }
 
 /**
@@ -933,16 +1006,39 @@ export function normaliseNumericPaste(text) {
 
     value = value.replace(/\s*mm$/i, '').trim();
 
-    // A single comma with no dot is a decimal separator. Commas alongside a dot,
-    // or several of them, are thousands grouping and simply come out.
-    if (value.includes('.') || (value.match(/,/g) || []).length > 1) {
-        value = value.replace(/,/g, '');
-    } else {
-        value = value.replace(',', '.');
+    // Comma handling is unambiguous or it is refused. Every rule below replaces a
+    // guess that was wrong by a factor of 1000 without saying so:
+    //
+    //   "1.234,5" -> dot AND comma is mixed notation. en-US reads it as invalid,
+    //     de-DE reads it as 1234.5, and the old code produced "1.2345". There is
+    //     no locale-free reading, so it is rejected.
+    //   "1,234" -> one comma, no dot, three digits after it and at least one
+    //     before: this is exactly the shape of en-US thousands grouping (1234)
+    //     AND of a European three-decimal value (1.234). Both are plausible on a
+    //     centerline, so it is rejected rather than guessed at.
+    //   "607,68" / "1,2" -> one comma, no dot, and NOT the grouping shape. No
+    //     grouping convention writes two decimals after a separator, so this is
+    //     a decimal comma and is converted.
+    //   "1,234,567" -> more than one comma can only be grouping, so the commas
+    //     come out.
+    const commas = (value.match(/,/g) || []).length;
+    if (commas > 0) {
+        const hasDot = value.includes('.');
+        if (hasDot) return null;                     // mixed notation, ambiguous
+        if (commas === 1) {
+            if (/^[+-]?\d+,\d{3}$/.test(value)) return null;  // grouping vs 3 decimals
+            value = value.replace(',', '.');
+        } else {
+            value = value.replace(/,/g, '');
+        }
     }
 
-    // Internal spaces are grouping too ("607 681" out of some spreadsheets).
-    value = value.replace(/\s+/g, '');
+    // Interior whitespace between digits used to be joined up as grouping
+    // ("607 681" -> "607681"), but that is a guess in the same family: "12 34" is
+    // just as likely two mis-pasted cells as one grouped number. Leading and
+    // trailing space has already been trimmed, so anything left here is interior
+    // and the paste is refused.
+    if (/\s/.test(value)) return null;
 
     // Trailing sign may appear after comma/space normalization: "607,681-" → "607.681-" → "-607.681"
     {

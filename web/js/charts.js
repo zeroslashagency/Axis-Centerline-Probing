@@ -28,7 +28,7 @@
  *   5. Mode bars per case    -- which physical mode is carrying the error?
  */
 
-import { escapeHtml, fmt, signed } from './render.js';
+import { escapeHtml, fmt, microns } from './render.js';
 
 const PALETTE = {
     ink: 'rgba(255,255,255,0.85)',
@@ -44,9 +44,15 @@ const PALETTE = {
 
 const PARAMETERS = ['TZ', 'AY', 'AZ'];
 
-/** mm to microns: every chart is plotted in microns, which is how the shop thinks. */
+/**
+ * mm to microns: every chart is plotted in microns, which is how the shop thinks.
+ *
+ * Charts need the bare Number, not the formatted string -- these values go into
+ * SVG coordinates. The conversion itself is the canonical one in render.js so
+ * the factor cannot drift away from the text panels.
+ */
 function um(value) {
-    return Number(value) * 1000;
+    return microns(value, { raw: true });
 }
 
 /** Round a number for an SVG coordinate. Keeps the markup small and diffable. */
@@ -589,162 +595,6 @@ export function modeBars(estimate) {
     });
 }
 
-/**
- * Tool geometry panel.
- *
- * Not a fitted result, and the panel says so. A tool-length change is perfectly
- * aliased with TZ inside one round, so the honest report is per-round deviation
- * from the declared nominal plus the correlation that betrays contamination.
- */
-export function toolGeometryPanel(estimate) {
-    const diagnostics = estimate?.tool_diagnostics;
-    if (!diagnostics) return '';
-
-    const cases = diagnostics.cases || [];
-    const correlation = diagnostics.correlation_with_common_mode;
-    const outOfTolerance = diagnostics.out_of_tolerance || [];
-
-    const statusBadge = !diagnostics.enabled
-        ? '<span class="badge bg-white/5 text-white/50 border border-white/10">not locked</span>'
-        : outOfTolerance.length
-          ? `<span class="badge bg-red-500/10 text-red-300 border border-red-500/20">${outOfTolerance.length} round(s) off nominal</span>`
-          : '<span class="badge bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">every round matches</span>';
-
-    const rows = cases
-        .map(
-            (entry) => `
-<tr class="${entry.within_tolerance ? '' : 'bg-red-500/5'}">
-    <td class="py-1.5 px-3 mono text-white/70">#${entry.position}</td>
-    <td class="py-1.5 px-3 mono text-white/60">${fmt(entry.observed, 4)}</td>
-    <td class="py-1.5 px-3 mono ${entry.within_tolerance ? 'text-white/50' : 'text-red-300'}">${signed(entry.deviation, 4)}</td>
-    <td class="py-1.5 px-3 text-xs ${entry.within_tolerance ? 'text-white/30' : 'text-red-300'}">
-        ${entry.within_tolerance ? 'in band' : 'outside the band'}
-    </td>
-</tr>`
-        )
-        .join('');
-
-    const correlationLine =
-        correlation === null || correlation === undefined
-            ? 'Not enough variation in R to test whether tool geometry is leaking into TZ.'
-            : `R against the common mode: r = ${signed(correlation, 2)}${
-                  diagnostics.correlated
-                      ? ' &mdash; they move together, so TZ is carrying tool-length error.'
-                      : ' &mdash; independent, so TZ is not being contaminated by the tool.'
-              }`;
-
-    return `
-<div class="space-y-4">
-    <div class="flex items-baseline gap-3 flex-wrap">
-        <span class="field-label">Tool geometry</span>
-        ${statusBadge}
-        <span class="text-xs text-white/40">
-            R spread across the set ${fmt(diagnostics.spread, 4)} mm
-        </span>
-    </div>
-
-    <p class="text-sm text-white/50 leading-relaxed">
-        A tool-length change shifts all four readings equally, which is exactly what a
-        ${escapeHtml(diagnostics.aliased_with || 'TZ')} error looks like. The two cannot be separated inside
-        one round, so R is checked for consistency rather than fitted.
-        ${correlationLine}
-    </p>
-
-    ${rows
-        ? `<div class="overflow-x-auto">
-        <table class="w-full text-sm">
-            <thead>
-                <tr class="text-white/40 text-xs border-b border-white/10">
-                    <th class="text-left py-2 px-3 font-medium">Case</th>
-                    <th class="text-left py-2 px-3 font-medium">R observed</th>
-                    <th class="text-left py-2 px-3 font-medium">From nominal</th>
-                    <th class="text-left py-2 px-3 font-medium">Status</th>
-                </tr>
-            </thead>
-            <tbody class="divide-y divide-white/5">${rows}</tbody>
-        </table>
-    </div>`
-        : ''}
-</div>`;
-}
-
-/**
- * Lock panel: what was held, and whether the data agreed.
- *
- * This is the honest half of the locking feature. Pinning an axis always
- * "works", so the only way a wrong lock surfaces is being told about it.
- */
-export function lockPanel(estimate) {
-    const locked = estimate?.locked || [];
-    const diagnostics = estimate?.lock_diagnostics || {};
-    const fTest = estimate?.lock_f_test;
-
-    if (!locked.length) {
-        return `
-<div class="bg-white/5 border border-white/10 rounded-2xl p-5">
-    <p class="field-label mb-2">Axis locks</p>
-    <p class="text-sm text-white/50 leading-relaxed">
-        All three axes are free, so every one was fitted from the readings. Lock an axis
-        above once you have verified it another way &mdash; it will be held exactly and the
-        other two will be fitted around it.
-    </p>
-</div>`;
-    }
-
-    const cards = locked
-        .map((name) => {
-            const entry = diagnostics[name] || {};
-            const agrees = entry.agrees !== false;
-            const t = entry.t_statistic;
-            return `
-<div class="bg-white/5 rounded-2xl p-5 border ${agrees ? 'border-purple-500/25' : 'border-red-500/40'}">
-    <div class="flex items-baseline justify-between mb-2">
-        <p class="mono text-sm text-purple-300">${escapeHtml(name)} locked</p>
-        <span class="badge ${agrees ? 'bg-purple-500/10 text-purple-300 border border-purple-500/20' : 'bg-red-500/10 text-red-300 border border-red-500/20'}">
-            ${agrees ? 'data agree' : 'data disagree'}
-        </span>
-    </div>
-    <p class="mono text-2xl text-white leading-none mb-3">${fmt(entry.locked_at, 4)}</p>
-    <div class="space-y-1 text-xs">
-        <p class="text-white/50">
-            Readings alone say
-            <span class="mono text-white/70">${fmt(entry.free_estimate, 4)}</span>
-            &plusmn;<span class="mono text-white/70">${fmt(entry.standard_error, 4)}</span>
-        </p>
-        <p class="text-white/50">
-            Difference <span class="mono ${agrees ? 'text-white/60' : 'text-red-300'}">${signed(entry.difference, 4)}</span> mm
-            ${Number.isFinite(Number(t)) ? `<span class="text-white/30">(${Math.abs(Number(t)).toFixed(1)}&sigma;)</span>` : ''}
-        </p>
-        <p class="${agrees ? 'text-white/40' : 'text-red-300'}">${escapeHtml(entry.verdict || '')}</p>
-    </div>
-</div>`;
-        })
-        .join('');
-
-    const joint =
-        fTest && Number.isFinite(Number(fTest.statistic))
-            ? `
-<p class="text-xs ${fTest.acceptable ? 'text-white/40' : 'text-red-300'} leading-relaxed">
-    Joint test on ${fTest.constraints} lock(s): F = ${fmt(fTest.statistic, 2)}
-    against a limit of ${fmt(fTest.limit, 1)} on ${fTest.dof_free} degrees of freedom &mdash;
-    ${escapeHtml(fTest.verdict || '')}.
-</p>`
-            : fTest
-              ? `<p class="text-xs text-white/40">${escapeHtml(fTest.verdict || '')}</p>`
-              : '';
-
-    return `
-<div class="space-y-4">
-    <div class="flex items-baseline gap-3 flex-wrap">
-        <span class="field-label">Axis locks</span>
-        <span class="text-xs text-white/40">
-            held exactly and removed from the fit; ${escapeHtml((estimate.free || []).join(', ') || 'nothing')} fitted
-        </span>
-    </div>
-    <div class="grid md:grid-cols-${Math.min(locked.length, 3)} gap-4">${cards}</div>
-    ${joint}
-</div>`;
-}
 
 /** Every chart, in reading order. */
 export function chartGrid(estimate) {

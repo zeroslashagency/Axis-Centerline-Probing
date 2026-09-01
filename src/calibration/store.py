@@ -13,27 +13,47 @@ API concurrently would otherwise corrupt the trial list mid-append.
 
 from __future__ import annotations
 
+import copy
 import errno
 import json
 import logging
 import os
+import re
 import tempfile
 import threading
 import uuid
 from datetime import datetime, timezone
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from src.calibration.models import CalibrationRun, TrialRecord, ValidationError
 
-__all__ = ["RunStore", "new_run_id"]
+__all__ = ["RunStore", "new_run_id", "RUN_ID_RE", "is_valid_run_id"]
 
 log = logging.getLogger(__name__)
+
+#: The exact shape `new_run_id` produces: ``run-YYYYMMDD-HHMMSS-<6 hex>``.
+#:
+#: Kept next to the generator so the two cannot drift.  Callers at a trust
+#: boundary (a run id arriving in a URL path and leaving in a response header)
+#: validate against this instead of inventing their own idea of the format.
+RUN_ID_RE = re.compile(r"^run-\d{8}-\d{6}-[0-9a-f]{6}$")
 
 
 def new_run_id() -> str:
     """Sortable, collision-proof run id: timestamp for humans, uuid for safety."""
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     return f"run-{stamp}-{uuid.uuid4().hex[:6]}"
+
+
+def is_valid_run_id(run_id: object) -> bool:
+    """True only for ids this module could have generated.
+
+    Deliberately whole-string and character-class based rather than a blocklist:
+    anything with a quote, a separator, a control character or a traversal
+    sequence in it fails by construction, so a caller that checks here does not
+    have to reason about which metacharacter matters in its own context.
+    """
+    return isinstance(run_id, str) and RUN_ID_RE.match(run_id) is not None
 
 
 class RunStore:
@@ -88,6 +108,25 @@ class RunStore:
         return run
 
     def get(self, run_id: str) -> CalibrationRun:
+        """Return the run, reloading it from disk if it is not cached.
+
+        WHAT THIS GUARANTEES: the lookup itself is atomic, and the returned run
+        exists (a missing one raises a not-found ValidationError).
+
+        WHAT IT DOES NOT GUARANTEE: the returned object is the store's LIVE
+        object, not a copy, and no lock is held once it is handed back.  Reading
+        a scalar attribute off it is fine; a read-modify-write across two
+        statements is not.  `run._position_of(index)` followed by
+        `run.replace(index, record)` can be preempted between the two, so the
+        position can be stale by the time the write lands and a concurrent
+        delete of a DIFFERENT round makes the write hit the wrong one.
+        Iterating `run.trials` while another thread appends is equally unsafe.
+
+        Use `replace_trial`, `remove_trial` and `snapshot`/`trials_snapshot`
+        below for anything that mutates or iterates; they do the whole
+        read-modify-write under the store lock.  `get` stays as-is for callers
+        that only need identity and scalars.
+        """
         with self._lock:
             run = self._runs.get(run_id)
             if run is not None:
@@ -108,9 +147,23 @@ class RunStore:
         return restored
 
     def save(self, run: CalibrationRun) -> None:
+        """Cache a run and write it through to disk, both under one lock.
+
+        The persist used to happen after the lock was released.  Two concurrent
+        saves (an edit and a delete, say) could then order their in-memory writes
+        one way and their `os.replace` the OTHER way, leaving the file on disk
+        older than memory -- so a restart or an eviction+reload resurrected the
+        state that had already been superseded.  Holding the lock across the
+        write serialises memory and disk in the SAME order.
+
+        `_persist` does not acquire `self._lock` (it only does
+        mkstemp + write + os.replace), so this cannot deadlock even though the
+        lock is an RLock; the cost is that other threads block on brief file
+        I/O.  This is the same justification `append_trial` already carries.
+        """
         with self._lock:
             self._runs[run.run_id] = run
-        self._persist(run)
+            self._persist(run)
 
     def append_trial(self, run: CalibrationRun, record: TrialRecord) -> TrialRecord:
         """Number a trial and append it under one lock.
@@ -135,6 +188,96 @@ class RunStore:
             # does not deadlock; it only blocks other threads briefly on I/O.
             self._persist(run)
         return record
+
+    # -- locked mutation API ------------------------------------------------- #
+    #
+    # `get` hands out the live run, so a caller doing
+    #
+    #     position = run._position_of(index)   # read
+    #     ...                                  # <-- preemption window
+    #     run.replace(index, record)           # write
+    #
+    # performs a read-modify-write with NO lock held: a concurrent delete of a
+    # different round shifts the list under it, and the write lands on the wrong
+    # record or on an index that no longer exists.  These methods do the whole
+    # sequence -- lookup, mutate, persist -- inside `self._lock`, which is the
+    # same lock `append_trial` uses, so all four mutations serialise against
+    # each other.  Persisting inside the lock is safe for the reason spelled out
+    # on `save`: `_persist` never takes `self._lock`.
+
+    def replace_trial(
+        self, run: CalibrationRun, index: int, record: TrialRecord
+    ) -> TrialRecord:
+        """Swap the trial numbered `index` for `record`, atomically.
+
+        Raises the usual not-found ValidationError if the round is gone by the
+        time the lock is acquired, which is the correct answer: a concurrent
+        delete won, and silently editing some other round would be worse.
+        """
+        with self._lock:
+            self._runs[run.run_id] = run
+            replaced = run.replace(index, record)
+            self._persist(run)
+        return replaced
+
+    def replace_trial_with(
+        self,
+        run: CalibrationRun,
+        index: int,
+        build: Callable[[Optional[TrialRecord]], TrialRecord],
+    ) -> TrialRecord:
+        """Atomic read-modify-write for an edit that depends on its neighbour.
+
+        `build` is called with the record PRECEDING `index` in the run (or None
+        when `index` is the first round) and must return the replacement record.
+        It runs while the store lock is held, so the predecessor it is handed
+        cannot be deleted or renumbered before the replacement is stored -- the
+        window that made an edit re-evaluate against one round and then land
+        beside another.
+
+        `build` must therefore stay pure and fast: no I/O, no store calls (an
+        RLock makes a re-entrant store call succeed rather than deadlock, but it
+        would run with the lock held for the whole nested operation).
+        """
+        with self._lock:
+            self._runs[run.run_id] = run
+            position = run._position_of(index)
+            previous = run.trials[position - 1] if position > 0 else None
+            record = build(previous)
+            replaced = run.replace(index, record)
+            self._persist(run)
+        return replaced
+
+    def remove_trial(self, run: CalibrationRun, index: int) -> TrialRecord:
+        """Delete the trial numbered `index`, atomically, and persist the result."""
+        with self._lock:
+            self._runs[run.run_id] = run
+            removed = run.remove(index)
+            self._persist(run)
+        return removed
+
+    def trials_snapshot(self, run: CalibrationRun) -> List[TrialRecord]:
+        """A copy of the trial list, safe to iterate without the lock.
+
+        The LIST is copied; the records in it are shared.  That is sound because
+        a stored record is never mutated in place -- `replace` swaps a whole new
+        record into the slot -- so a snapshot cannot observe a half-updated
+        round.  Iterating `run.trials` directly can, because a concurrent append
+        or remove resizes the list mid-iteration.
+        """
+        with self._lock:
+            return list(run.trials)
+
+    def snapshot(self, run_id: str) -> CalibrationRun:
+        """A deep copy of a whole run, for read-only work that must not tear.
+
+        Use this for anything that walks a run and reports on it (a summary, a
+        CSV export): the copy cannot change underneath the caller, so every
+        number in one response describes the same instant.
+        """
+        run = self.get(run_id)
+        with self._lock:
+            return copy.deepcopy(run)
 
     def delete(self, run_id: str) -> None:
         with self._lock:

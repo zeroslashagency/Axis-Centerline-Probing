@@ -33,6 +33,9 @@ from src.calibration.models import (
     Trial,
     TrialRecord,
     ValidationError,
+    _COORD_LIMIT,
+    _bounded,
+    _coerce_float,
 )
 from src.calibration.estimator import (
     MIN_TEST_CASES,
@@ -148,19 +151,28 @@ class CalibrationService:
         run = self.store.get(run_id)
         trial = Trial.from_payload(payload)
 
-        position = run._position_of(index)
-        previous = run.trials[position - 1].trial if position > 0 else None
-        assessment = self._assess(run, trial, previous=previous)
+        # The predecessor lookup and the write have to be one atomic step.  Doing
+        # them separately -- read the neighbour, assess against it, then store --
+        # leaves a window where a concurrent delete renumbers the run, so the
+        # edit is evaluated against one round and lands beside another.
+        # `replace_trial_with` holds the store lock across the whole sequence and
+        # hands the assessment the predecessor that is true at write time.
+        captured: Dict[str, Any] = {}
 
-        record = TrialRecord(
-            index=index,
-            trial=trial,
-            derived=assessment["derived"],
-            quality=assessment["quality"],
-            notes=assessment["notes"],
-        )
-        run.replace(index, record)
-        self.store.save(run)
+        def build(previous_record: Optional[TrialRecord]) -> TrialRecord:
+            previous = previous_record.trial if previous_record else None
+            assessment = self._assess(run, trial, previous=previous)
+            captured.update(assessment)
+            return TrialRecord(
+                index=index,
+                trial=trial,
+                derived=assessment["derived"],
+                quality=assessment["quality"],
+                notes=assessment["notes"],
+            )
+
+        record = self.store.replace_trial_with(run, index, build)
+        assessment = captured
 
         return {
             "stored": True,
@@ -172,8 +184,9 @@ class CalibrationService:
 
     def delete_trial(self, run_id: str, index: int) -> Dict[str, Any]:
         run = self.store.get(run_id)
-        run.remove(index)
-        self.store.save(run)
+        # Atomic: lookup, remove and persist under one lock, so a concurrent edit
+        # cannot land on the round being deleted or on a shifted index.
+        self.store.remove_trial(run, index)
         return self.summarise(run)
 
     # -- analysis ----------------------------------------------------------- #
@@ -200,6 +213,38 @@ class CalibrationService:
             "correction": correction.to_dict(),
             "guidance": guidance,
         }
+
+    @staticmethod
+    def _numeric(value: Any, default: float = float("inf")) -> float:
+        """Best-effort float for RANKING a stored value.
+
+        `store._rehydrate` copies `derived` and `quality` out of the run file
+        verbatim, with no type checking, so an older or hand-edited file can put
+        a string (or a dict, or None) where a number belongs.  Ranking on that
+        raised `TypeError: bad operand type for abs()` and the whole run became
+        an HTTP 500 -- an unreadable trial should sort last, not kill the view.
+        """
+        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+            return default
+        try:
+            result = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return default
+        if math.isnan(result) or math.isinf(result):
+            return default
+        return result
+
+    @classmethod
+    def _format_mm(cls, value: Any) -> str:
+        """Render a stored millimetre value for the prose summary.
+
+        `f"{value:+.4f}"` raises on anything non-numeric, and the value comes
+        straight off disk, so this returns a readable placeholder instead.
+        """
+        number = cls._numeric(value, default=float("nan"))
+        if math.isnan(number):
+            return "unavailable"
+        return f"{number:+.4f}"
 
     def summarise(self, run: CalibrationRun) -> Dict[str, Any]:
         """Whole-run view: trials, trend, base stability, and best round.
@@ -242,7 +287,7 @@ class CalibrationService:
 
         acceptable = [r for r in trials if r.quality.get("acceptable")]
         pool = acceptable or trials
-        best = min(pool, key=lambda r: abs(r.derived.get("centerline", float("inf"))))
+        best = min(pool, key=lambda r: abs(self._numeric(r.derived.get("centerline"))))
 
         stability = compare_bases([r.trial.machine for r in trials])
         latest = trials[-1]
@@ -251,20 +296,20 @@ class CalibrationService:
         if converged:
             summary = (
                 f"Trial {latest.index} is within tolerance on every gate. "
-                f"Centerline {latest.derived['centerline']:+.4f} mm."
+                f"Centerline {self._format_mm(latest.derived.get('centerline'))} mm."
             )
         elif acceptable:
             summary = (
                 f"{len(acceptable)} of {run.count} trials passed every gate; "
                 f"the best is trial {best.index} at "
-                f"{best.derived['centerline']:+.4f} mm. The latest round is not "
+                f"{self._format_mm(best.derived.get('centerline'))} mm. The latest round is not "
                 f"yet within tolerance."
             )
         else:
             summary = (
                 f"{run.count} trial(s) recorded, none within tolerance yet. "
                 f"Closest is trial {best.index} at "
-                f"{best.derived['centerline']:+.4f} mm."
+                f"{self._format_mm(best.derived.get('centerline'))} mm."
             )
 
         if stability["max_spread"] > 0:
@@ -402,17 +447,21 @@ class CalibrationService:
         errors: Dict[str, str] = {}
         values: Dict[str, float] = {}
         for name in PARAMETERS:
+            field_name = f"candidate.{name}"
             entry = raw.get(name)
-            if entry in (None, ""):
-                errors[f"candidate.{name}"] = "required"
+            if entry is None or (isinstance(entry, str) and not entry.strip()):
+                errors[field_name] = "required"
                 continue
-            try:
-                value = float(entry)
-            except (TypeError, ValueError):
-                errors[f"candidate.{name}"] = "must be a number"
-                continue
-            if value != value or value in (float("inf"), float("-inf")):
-                errors[f"candidate.{name}"] = "must be a finite number"
+            # The Trial path's coercion, not a private copy of it: this is where
+            # bool rejection, the NaN/infinity guard, the OverflowError guard for
+            # a 400-digit bare integer, and the _COORD_LIMIT bound all come from.
+            # Without the bound, 1e308 reached the forward model, whose squares
+            # and sums overflow to inf, and Flask serialised that as a bare
+            # `Infinity` the browser's JSON.parse throws the whole response away
+            # on -- exactly the reasoning already written down for tool_lock.
+            value = _coerce_float(entry, field_name, errors)
+            value = _bounded(value, field_name, _COORD_LIMIT, errors)
+            if value is None:
                 continue
             values[name] = value
 
@@ -441,17 +490,20 @@ class CalibrationService:
         errors: Dict[str, str] = {}
         values: Dict[str, Optional[float]] = {}
         for name in PARAMETERS:
+            field_name = f"locks.{name}"
             entry = raw.get(name)
-            if entry in (None, ""):
+            if entry is None or (isinstance(entry, str) and not entry.strip()):
                 values[name] = None
                 continue
-            try:
-                value = float(entry)
-            except (TypeError, ValueError):
-                errors[f"locks.{name}"] = "must be a number, or empty to leave free"
-                continue
-            if value != value or value in (float("inf"), float("-inf")):
-                errors[f"locks.{name}"] = "must be a finite number"
+            # Same validated coercion the Trial path uses, so a lock inherits
+            # bool rejection (`float(True)` is 1.0 and used to pin the axis at
+            # 1 mm), the NaN/infinity guard, the OverflowError guard for a bare
+            # 400-digit integer, and the _COORD_LIMIT bound that keeps 1e308 out
+            # of the forward model.
+            value = _coerce_float(entry, field_name, errors)
+            value = _bounded(value, field_name, _COORD_LIMIT, errors)
+            if value is None:
+                values[name] = None
                 continue
             values[name] = value
 
@@ -488,7 +540,10 @@ class CalibrationService:
         if entry not in (None, ""):
             try:
                 nominal = float(entry)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
+                # OverflowError is not a ValueError: a bare 400-digit JSON
+                # integer stays an int through json.loads, never becomes inf,
+                # and used to escape as an HTTP 500 rather than this field error.
                 errors["tool_lock.nominal"] = "must be a number, or empty to leave free"
             else:
                 # NaN and the infinities survive float() and defeat every
@@ -507,7 +562,8 @@ class CalibrationService:
         if raw_tolerance not in (None, ""):
             try:
                 tolerance = float(raw_tolerance)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
+                # As above: the bare huge-integer form reaches float() as an int.
                 errors["tool_lock.tolerance"] = "must be a number"
             else:
                 if tolerance != tolerance or tolerance in (float("inf"), float("-inf")):
@@ -553,8 +609,11 @@ class CalibrationService:
 
         Spreadsheet formulas start with = + - @ (and tab/pipe variants).  A label
         like ``=cmd|' /C calc'!A0`` would execute on opening the export.  Prefix
-        with a single quote so the cell is treated as text.  Only labels are
-        untrusted free-form text, so only that column needs sanitising.
+        with a single quote so the cell is treated as text.
+
+        Labels are the obvious untrusted column, but `grade` is loaded off disk
+        by `store._rehydrate` with no type check, so a hand-edited or older run
+        file can put arbitrary text there too -- it gets the same treatment.
         """
         if isinstance(value, str) and value and value[0] in ("=", "+", "-", "@"):
             return "'" + value
@@ -600,7 +659,7 @@ class CalibrationService:
                     record.derived.get("rotation_match"),
                     record.derived.get("symmetry"),
                     record.derived.get("drift"),
-                    record.quality.get("grade"),
+                    self._sanitize_csv_field(record.quality.get("grade")),
                     record.quality.get("acceptable"),
                 ]
             )

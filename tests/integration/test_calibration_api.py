@@ -42,6 +42,26 @@ def trial_body(**overrides):
     return body
 
 
+def estimate_case(tz, ay, az, a1, a2, b1, b2, tool=127.005):
+    """One /api/v2/estimate test case (a different shape from a trial body)."""
+    return {
+        "machine": {"x": 120.101, "y": 328.785, "z": -474.627},
+        "master": {"TZ": tz, "AY": ay, "AZ": az},
+        "readings": {"tool_output": tool, "A1": a1, "A2": a2, "B1": b1, "B2": b2},
+    }
+
+
+def five_estimate_cases():
+    """The minimum accepted batch: five near-identical shop readings."""
+    return [
+        estimate_case(607.681, 280.405, 407.518, 0.00, 0.150, 0.130, 0.000),
+        estimate_case(607.681, 280.405, 407.668, 0.00, 0.152, 0.130, 0.002),
+        estimate_case(607.681, 280.390, 407.668, 0.00, 0.148, 0.131, 0.001),
+        estimate_case(607.681, 280.390, 407.688, 0.00, 0.151, 0.129, 0.002),
+        estimate_case(607.681, 280.400, 407.668, 0.00, 0.149, 0.130, 0.001),
+    ]
+
+
 class CalibrationAPITest(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.mkdtemp(prefix="calib-test-")
@@ -351,6 +371,29 @@ class CalibrationAPITest(unittest.TestCase):
         self.assertIn("'+2+3", text)
         self.assertIn("'-2+3", text)
         self.assertIn("'@sum", text)
+
+    # -- estimate endpoint -------------------------------------------------- #
+    # Merged from the former tests/integration/test_estimate_api.py: only the
+    # cases that assert something no other test covers were kept.
+
+    def estimate(self, cases):
+        return self.client.post("/api/v2/estimate", json={"test_cases": cases})
+
+    def test_the_declared_minimum_is_five(self):
+        response = self.estimate(five_estimate_cases())
+        self.assertEqual(response.get_json()["min_test_cases"], 5)
+
+    def test_missing_reading_names_the_exact_cell(self):
+        cases = five_estimate_cases()
+        # The field path is 1-based, so breaking the first case names ".1".
+        del cases[0]["readings"]["B1"]
+        response = self.estimate(cases)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("test_cases.1.readings.B1", response.get_json()["fields"])
+
+    def test_method_is_named_in_the_response(self):
+        body = self.estimate(five_estimate_cases()).get_json()
+        self.assertIn("least squares", body["estimate"]["method"])
 
     def test_evil_origin_gets_no_cors_header(self):
         """Only explicit origins are allowed; evil.com must not get ACAO."""

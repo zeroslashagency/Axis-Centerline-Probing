@@ -7,6 +7,30 @@ Interval still honest at small N where operators work; N=20 shortfall 1.36× is 
 chi2 200×8×15µm: median CLEAN 1.37 ONE 0.59 TWO 0.41 POOR 0.28 DRIFT 4.06; clean inside 86% (0.6,5.0) vs 74% (0.3,2.2 study) — study band worse (clean -17pts, one-outlier -39pts).
 Outlier sigma sweep N8σ15: 3.5 FP46% TP27%, 4.0 FP30% TP14%, 4.5 FP20% TP8% (current), 6.0 FP7% TP0% — 4.5 optimal (Huber protects fit).
 Decision: KEEP CHI2 (0.6,5.0) and OUTLIER 4.5. Alternative 92% chi2 is (0.40,5.0) at cost ONE 50→82% FN. Repro: PYTHONPATH=. /opt/homebrew/bin/python3.12 -u tests/simulation/run_study.py --trials 100 --seed 42
+
+LEVERAGE SWEEP 2026-09-01 — 60-trial Monte Carlo (seed 11), CONVENTION_LEVERAGE_MIN swept 4.0 → 3.0 / 2.5 / 2.0.
+Question: does letting the dual-fit sign gate assess lower-leverage sets reduce the SIGN_FLIPPED blind rate?
+Answer: NO. SIGN_FLIPPED trustworthy% at σ=15µm is IDENTICAL at 2.0/2.5/3.0 (N5 38.3, N6 40.0, N8 53.3, N12 63.3, N20 70.0)
+because at that spread the AZ leverage is ~1.7 and the gate declines to assess regardless of a 4.0/3.0/2.0 threshold.
+Cost is real though: CLEAN trustworthy% falls 65.0 (lev 2.0) → 64.6 (2.5) → 62.2 (3.0), and ONE_OUTLIER 23.8 → 16.2.
+Mean coverage unchanged at 86.59% across all three. Decision: KEEP CONVENTION_LEVERAGE_MIN 4.0 — lowering it buys
+nothing and costs false alarms. The blind spot is closed by VARYING LOADED AZ ~50µm across rounds (a shop procedure
+change, not a threshold change), which raises leverage above the gate and drives SIGN_FLIPPED to 0/30.
+Repro: PYTHONPATH=. /opt/homebrew/bin/python3.12 -u tests/simulation/run_study.py --trials 60 --seed 11
+
+DUAL-FIT GATE FIX 2026-09-01 — the gate was reading max-over-axes leverage, so a set with large TZ spread and
+IDENTICAL loaded AZ passed the gate and ran both flag arms on an untestable differential. Now gated on AZ leverage only.
+SIGN_FLIPPED blind rate (% graded trustworthy) at seed 11, 40 trials: was N5 36.7 / N6 38.3 / N8 53.3 / N12 63.3 /
+N20 70.0 at sigma=15um; now 0.0 in EVERY N x sigma cell (one 2.5% cell at N5/sigma5). IDENTICAL_LOADED stays 0.0.
+READ THIS BEFORE CELEBRATING: the blind rate went to zero because the gate now WITHHOLDS the trustworthy grade when it
+cannot test the sign, not because it detects the flip. The cost is real and visible: CLEAN trustworthy% at sigma>=15um
+went 61.7-73.3 -> 0.0. At sigma>=15um the harness varies loaded AZ by only ~1.1x its noise, so NOTHING is certified
+there any more -- a shop at that noise level now always gets "provisional, the loaded AZ does not vary enough".
+That is the correct answer to an untestable set, but it means the trustworthy grade is now reserved for sets that
+actually earn it. On sets where loaded AZ genuinely varies (sigma<=5um here) flagged/clean separate with no overlap:
+0 false flags in 856 assessed CLEAN sets, 284 of 286 assessed SIGN_FLIPPED sets flagged.
+The AZ-only SSR ratio is 2-3x sharper than the old all-rows ratio (SIGN_FLIPPED sigma5 median 0.088 vs 0.275) and
+costs CLEAN 0.0 points -- measured by reverting that change alone.
 -->
 
 This documents the maths behind `src/calibration/estimator.py`. It exists so the
@@ -68,6 +92,21 @@ Every pairwise dot product is zero, and four orthogonal vectors span R&sup4;. Th
 decomposition is therefore complete and non-overlapping: attributing a mode to a
 parameter does not double-count another mode's information. `test_estimator.py`
 asserts this rather than trusting the algebra above.
+
+**The one-to-one mode&rarr;parameter mapping is a property of the setup, not of the
+algebra.** It holds exactly &mdash; TZ&rarr;common, AY&rarr;symmetry,
+AZ&rarr;differential, each 1:1 with zero cross-terms &mdash; for a *radial*
+indicator carried by the *rotary*. Measured against independent rigid-body
+physics on noise-free data at that setup: &chi;&sup2;/&nu; = 0.03, worst-axis error
+under 0.2 &micro;m across 200 randomised cases, graded trustworthy. Turn the dial
+to read Z instead and the same truth gives &chi;&sup2;/&nu; in the hundreds to
+low thousands (664 median at &plusmn;50 &micro;m of loaded spread, 1137 on the
+six-round fixture set), because AY and AZ swap modes and AZ splits half into the
+common mode. Clamp the
+dial to the table and AY splits half into common. The design matrix cannot express
+either case, and no amount of data repairs a wrong design matrix. See
+`docs/research/reading-model.md` for the full response matrix per setup, and
+`## What is not modelled` above for what the operator has to do about it.
 
 Why a rotary centerline error cannot appear in the common mode: it enters the two
 90&deg; stations with opposite sign, so it cancels in the sum. Why the drift mode
@@ -181,6 +220,173 @@ whenever more than half the rows are identical.
 - **Thermal drift within a round.** Captured only as noise via the drift mode.
 - **Tool-length change between rounds.** Recorded per test case, surfaced to the
   operator, but not yet a fitted parameter.
+- **How the indicator is mounted.** The mode basis requires a dial carried by the
+  rotary, sweeping around with the assembly. That is what makes the AY term
+  *reverse* sign between the zero stations and the &plusmn;90&deg; pair
+  (`A1 = e_TZ + e_AY` against `B1 = e_TZ + e_AZ &minus; e_AY`). A dial clamped to
+  the table cannot do that &mdash; swing the part to 90&deg; and the Y component
+  of a fixed error fades to zero, because cos(90&deg;) = 0, rather than
+  reversing. Both setups are ordinary shop practice; this one inverts only the
+  rotating mount, and nothing in the request schema asks which the operator has.
+- **Which way the dial points.** The basis assumes a *radial* indicator, reading
+  along Y of the rotated frame. With a purely Z-sensitive dial the same truth and
+  the same rounds give &chi;&sup2;/&nu; in the hundreds instead of 0.03,
+  because AY and AZ swap modes and AZ stops being a pure mode at all. This is the
+  setup the vendor procedures describe, not an arbitrary pick: Haas derives the
+  Z centre from the *Y* readings at &plusmn;90&deg;.
+- **Whether the dial was re-zeroed between stations.** Readings must be absolute,
+  with the bezel zeroed once and read at every station after. Re-zeroing makes
+  each reading a rotation difference `(I &minus; R(theta)) e`, and since
+  `(I &minus; R(0)) = 0` the two zero stations then carry no centreline
+  information whatever.
+
+  None of the three is a bug &mdash; the estimator is self-consistent and correct
+  given them, and reproduces independent rigid-body physics to
+  1.4&times;10&#8315;&#185;&#8311;&nbsp;mm when they hold. But each one changes
+  what an operator does at the machine, and each was previously written down
+  nowhere. Measured costs, the response matrix for every mount and orientation,
+  and the safety result &mdash; 800 violated cases, 800 graded `not trustworthy`,
+  **zero certified wrong** &mdash; are in
+  `docs/research/reading-model.md`. The estimator refuses rather than lying, so a
+  mis-set indicator costs an hour, not a part.
+
+## The sign convention, settled
+
+This was the repository's longest-standing open question: no published *standard*
+fixes a sign or station-order convention for dial-indicator rotary centerline
+work, so the convention check measures whether a data set can self-verify rather
+than assuming one. That remains the right design. But the *vendor* convention is
+now documented, and it is worth recording because it decides what an operator
+should type.
+
+**Hurco's own procedure works the example negative.** The "Alternate 5-Axis
+Trunnion Centerline Procedure" contains a filled-in case with
+`PART KINEMATICS Z REFERENCE = -23.9851 in` (about &minus;609 mm) and derives
+`ROTARY CENTERLINE Z` from it by subtracting an edge-find offset
+(`-23.9851 - .004 = -23.9891`). The WinMax field glossary defines
+**Rotary Centerline X/Y/Z** as "the machine coordinate for the center of
+rotation", and **Part Kinematics Z Reference** as "the Z-axis position for the
+Part Kinematics Z Reference location". Those are *absolute machine coordinates*,
+not errors and not corrections. On a VMC the table sits far below Z home, so the
+coordinate is a large negative number, and &minus;609 mm is the same quantity on
+the same class of machine as the 607.681 in our own shop log.
+
+**The 2014 shop sheet is therefore not a counter-example.** It records
+`607.681 / 280.405 / 407.518` with no minus signs, because it is a hand-written
+form logging magnitudes. That is ordinary practice, and it is why the fixture
+tests in `tests/unit/test_real_shop_data.py` assert what the sheet literally
+contains while the UI placeholders show the negative form the control displays.
+
+**Independent confirmation of the formula, from Haas.** Setting 302
+(MRZP Z Offset Master) is documented as
+`G57 Z - ((G57 Y - G58 Y) / 2)`, where G57 is probed at A = +90&deg; and G58 at
+A = &minus;90&deg;. The `(plus90 - minus90) / 2` term is exactly this estimator's
+differential mode `d = (B1 - A2)/2`, and it is *subtracted from* the A = 0&deg;
+position &mdash; the same direction as `truth = loaded - observed_error`. Note
+also that Haas takes the Y centre as the *mean* of the &plusmn;90&deg; readings
+and the Z centre from their *difference*, which matches the symmetry/differential
+split used here.
+
+**What the estimator does about all this: nothing, deliberately.** It is
+sign-agnostic. `_sign_consistency` requires only that one batch be *internally*
+consistent, and a wholly-negative batch passes identically to a wholly-positive
+one. That is the correct posture given no standard fixes the convention. The real
+hazard is a *partial* flip &mdash; keying master data negative while reading the
+indicator values as logged &mdash; which applies the correction in the wrong
+direction by twice the offset and which no check can catch, because the batch is
+still internally consistent. Hence the mixed-sign check, and hence placeholders
+that show the sign rather than leaving the operator to guess.
+
+## How this relates to the vendor two-point centre-of-rotation procedure
+
+BobCAD-CAM publishes a procedure for a table-mounted tilt-rotary unit that finds
+the *centre of rotation* geometrically: touch the same physical point (the centre
+of the platter face) at two tilt positions, record `(X1, Z1)` and `(X2, Z2)`,
+construct a 1.000 inch reference line in each orientation, join the corresponding
+endpoints, and intersect the two perpendicular bisectors. The intersection is the
+centre, reported as X and Z relative to point 1. Every vendor has a version of
+this quantity: Fanuc parameters 19700&ndash;19702, Heidenhain Cycle 451
+(`KinematicsOpt`), Siemens `CYCLE996` swivel-data vectors, Haas MRZP settings
+255&ndash;257, and Renishaw AxiSet's "pivot point".
+
+**The construction is exact, not an approximation.** It is the classical pole of a
+planar displacement: both the point pair and the reference-line endpoint pair are
+chords of circles centred on the pivot, and a chord's perpendicular bisector
+passes through its centre, so the intersection is the centre. In closed form, with
+`M` the midpoint, `d = P2 - P1`, and `J` a +90&deg; rotation:
+
+```
+C = M + (1/2)cot(theta/2) * J d
+r = |d| / (2 sin(theta/2))
+```
+
+At theta = 90&deg;, cot(45&deg;) = 1, which is exactly the vendor's picture. The
+sensitivity to coordinate noise is a pure similarity of scale `1/(2 sin(theta/2))`,
+so `sigma_C = sigma / (sqrt(2) sin(theta/2))`: 1.00 sigma at 90&deg;, 2.7 sigma at
+30&deg;, 8.1 sigma at 10&deg;. Ninety degrees is the sweet spot only because it is
+the largest span a tilt axis normally reaches &mdash; a range limit, not a
+mathematical optimum, since the error falls monotonically toward 180&deg;. Angle
+error propagates as `r / (2 sin(theta/2))`, about 1.2 &micro;m per 0.001&deg; at
+r = 100 mm, which is why every vendor guards the span: Heidenhain forbids measuring
+at 0&deg;/360&deg;, and Siemens' `TVL` rejects a triangle whose inside angle is
+under 20&deg;.
+
+**What this estimator shares with it, and what it does not.** Our four readings are
+indicator *deflections* taken while master data is loaded &mdash; residuals of an
+already-compensated machine &mdash; whereas the vendor procedure reads absolute
+machine coordinates of an uncompensated pose pair. Mapping the modes:
+
+| Mode | Parameter | Relation to the two-point method |
+| --- | --- | --- |
+| differential `(B1-A2)/2` | AZ | the same in-plane centre component, in null form: the &plusmn;90&deg; pair puts one feature on opposite sides of the axis, and halving is the chord-midpoint step |
+| symmetry `((A1+B2)-(A2+B1))/4` | AY | the in-plane component the indicator cannot see at &plusmn;90&deg;, rotated into the sensitive direction at 0&deg; |
+| common `(A1+A2+B1+B2)/4` | TZ | a Z **datum**, which the vendor's "relative to point 1" differencing deliberately cancels |
+
+So AY and AZ together span the same two in-plane centre coordinates the vendor
+reports, expressed in a different basis; TZ is extra information the vendor method
+structurally cannot see, and is why `R` is perfectly aliased with TZ here.
+**Neither method observes axis *direction*** (Siemens `V1`/`V2`, Heidenhain's
+mode-2 angle compensation) or radial error motions &mdash; both are position-only.
+
+Two honest limitations follow. The vendor construction has **zero degrees of
+freedom**: four numbers determine two unknowns, so a bad touch cannot be detected
+at all. Multi-pose circle fitting is strictly better &mdash; it averages as
+sqrt(M/2) and yields a residual (Renishaw's "form error", Heidenhain's log
+dispersion) that a two-pose construction cannot produce. This estimator has the
+opposite problem: it has redundancy and reports it honestly, but it has **no
+absolute anchor**, which is precisely why the station-order and sign convention
+remains unverified (see `docs/research/hurco-shop-practice.md`) and why the
+convention check measures whether *this* data set can self-verify rather than
+assuming a convention. A two-point absolute measurement is the cheapest way to
+settle that question, because it never touches loaded master data.
+
+That cross-check is implemented in `src/calibration/rotation_center.py`, stdlib
+only. `solve_two_pose` is the closed form above, `fit_circle_center` is the
+Kasa algebraic fit refined geometrically, and `recover_angle_from_references`
+measures the span from the vendor's reference lines instead of assuming 90&deg;.
+Nothing in the estimator consumes it yet &mdash; it exists so the sign convention
+can be settled by measurement rather than argument.
+
+One result there is worth stating because it contradicts the usual advice. More
+poses are *not* automatically more accurate. Measured at 10 &micro;m coordinate
+noise on a 100 mm radius with 6 poses:
+
+| Arc span | two-pose, span known | 6-pose circle fit |
+| --- | --- | --- |
+| 90&deg; | 12.2 &micro;m | 30.8 &micro;m |
+| 180&deg; | 12.2 &micro;m | 10.2 &micro;m |
+| 270&deg; | 12.2 &micro;m | 7.2 &micro;m |
+
+Below about 180&deg; the circle fit is worse, because it spends information
+estimating the radius as a third unknown while the two-pose construction is handed
+the angle and solves for two. On the roughly 90&deg; arc a tilt axis actually
+reaches, a known-angle two-pose measurement is the more accurate of the two. The
+circle fit earns its place by being *checkable* &mdash; it produces a form error,
+and a leave-one-out refit over it finds a fouled touch that the plain deviations
+hide. Least squares absorbs an outlier by moving the circle toward it: one
+50 &micro;m bad touch in five spread out as 4.5 / 17.1 / 25.3 / 17.1 / 4.5
+&micro;m, only 2.0&times; the RMS of the others, which is why the check drops each
+point and refits rather than thresholding a deviation.
 
 ## Locking an axis
 
@@ -247,7 +453,7 @@ it. No charting library is loaded; there is a browser check asserting that.
 ## Can this answer be trusted
 
 A number with an error bar is still just a number if nothing checked whether the
-error bar is believable. Eight checks run on every fit, each answering one question
+error bar is believable. Nine checks run on every fit, each answering one question
 in the operator's own terms, and the panel leads with the verdict rather than the
 value: **trustworthy**, **provisional**, or **not trustworthy**.
 
@@ -256,6 +462,7 @@ value: **trustworthy**, **provisional**, or **not trustworthy**.
 | Signs agree across the set | Did one axis change sign between rounds? | raw spread / magnitude spread | opposite signs at the same magnitude |
 | Enough spare data to judge the fit | Is there independent spare information? | effective degrees of freedom | no distinct spare rounds |
 | Convention self-checkable | Could this set catch a reversed station order? | loaded spread / measurement noise | spread below 4&times; noise |
+| Differential sign not inverted | Would the readings fit better with the stations swapped? | weighted SSR of a refit with the differential reflected, and the correlation of loaded AZ with the differential | SSR ratio &lt; 0.6 or r &lt; &minus;0.85 |
 | Scatter matches repeatability | Do the rounds disagree by more than the indicator's own noise? | reduced &chi;&sup2; and the Birge ratio | &chi;&sup2;/&nu; outside 0.6&ndash;5.0 |
 | No round contradicts the rest | Is any round arguing with the rest? | robust flags, `inconsistent` | a round is named or the set is incoherent |
 | Rounds agree with each other | Does the answer move between rounds more than within one? | one-way F test | reproducibility &gt; 2&times; repeatability |
@@ -311,6 +518,34 @@ of a reversed six-round set over 40 seeds:
 
 So the tool now reports whether *this* set is capable of catching the mistake, and
 fails the check when it is not, rather than implying a verification it never did.
+
+**Differential sign not inverted.** Knowing a set *could* catch a reversed station
+order is not the same as checking whether it *did* happen, so the estimator also
+tests the reversal directly. It refits the whole set with the differential mode
+reflected &mdash; for every `AZ` row, `target_flipped = 2 * loaded_AZ -
+target_normal`, which is exactly what a swap of `A2` and `B1` does to that mode
+&mdash; and compares the weighted sum of squared residuals of the two fits. Under
+the correct convention the flipped model explains the data no better and the ratio
+`SSR_flipped / SSR_normal` sits near 1; under a real swap it collapses, because the
+reversed reading order has to contradict itself once the loaded values move. A
+second, independent tell comes free: with the differential inverted, the loaded
+`AZ` values *anti*-correlate with the observed differential, where normal geometry
+correlates positively.
+
+The check fails when the SSR ratio falls below 0.6 or that correlation falls below
+&minus;0.85. Both are set clear of the measured populations rather than at the
+midpoint: clean sets measure a ratio of 0.85&ndash;1.15 and `r` of +0.8 to +0.99,
+swapped sets a ratio of 0.15&ndash;0.35 and `r` near &minus;0.99. Either condition
+alone is enough, since one of the two can be undefined on an exact fit.
+
+It only runs when the set has the leverage to see the flip at all &mdash; loaded
+spread at least `CONVENTION_LEVERAGE_MIN = 4` times the measurement noise, and no
+sign disagreement inflating that spread. Below that the refit has nothing to
+discriminate on and the check would be manufacturing a verdict out of noise, so it
+reports itself as not assessed instead. That is also why a set whose convention is
+not self-verifying is capped at **provisional** however clean it looks: an
+unchecked convention is not a passed one, and this is the one failure that prints a
+300&nbsp;&micro;m error as exact.
 
 **Effective degrees of freedom.** Each round contributes three observation rows but
 only one reading of its own noise (the drift `B2 - A1`), so the fit's `3N - 3`
@@ -443,13 +678,16 @@ rather than a hard-coded micron figure.
 | Validation and data shapes | `src/calibration/models.py` |
 | Quality gates (single source of truth) | `src/calibration/metrics.py` |
 | Single-round correction control law | `src/calibration/solver.py` |
+| Centre of rotation from probed poses (the absolute cross-check) | `src/calibration/rotation_center.py` |
 | Workflow layer, lock parsing, toolkit conventions | `src/calibration/service.py` |
-| HTTP (`POST /api/v2/estimate`, `POST /api/v2/adjust`) | `src/calibration/routes.py` (`src/calibration/api.py` shim) |
+| HTTP (`POST /api/v2/estimate`, `POST /api/v2/adjust`) | `src/calibration/routes.py` |
 | Batch table UI | `web/index.html`, `web/js/app.js` |
 | Charts (inline SVG, no library) | `web/js/charts.js` |
 | Verdict, statistics, agreement charts | `web/js/validation.js` |
 | Adjust panel (nudge a candidate, see the miss) | `web/js/adjust.js` |
 | Measurement toolkit | `web/js/toolkit.js` |
+| Independent physics model (rigid-body kinematics, never imports the estimator) | `tests/simulation/machine.py` |
+| Non-circular sweep driven by that model rather than by `predict_readings` | `tests/simulation/physics_sweep.py` |
 
 Request shape for a locked fit:
 
@@ -483,7 +721,7 @@ robustness, historical workbook data), `tests/unit/test_locks.py` (locking,
 degrees of freedom, lock diagnostics, tool geometry, chart payload, lock parsing),
 `tests/unit/test_validation.py` (pooled weighting, consistency, variance
 components, leave-one-out, prediction interval, verdict, forward model, adjust),
-`tests/integration/test_estimate_api.py` (HTTP contract),
+`tests/integration/test_calibration_api.py` (HTTP contract),
 `tests/integration/test_calibrator_ui.mjs` (real modules in a DOM stub against the
-live API), `tests/integration/visual_check.mjs` (headless browser, screenshots to
-`.verify/`).
+live API), `tests/integration/smoke_browser.mjs` (manual headless-browser smoke check, not
+part of the automated suite).

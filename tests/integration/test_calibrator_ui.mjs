@@ -567,11 +567,26 @@ async function main() {
     check('the verdict is one of the three grades',
         ['trustworthy', 'provisional', 'not trustworthy'].includes(validation.verdict.grade),
         validation.verdict.grade);
-    // Eight: the station-order convention check, plus the sign check added after
-    // a notebook page showed one axis re-keyed with the minus sign dropped.
-    check('eight named checks are reported',
-        (validation.verdict.checks || []).length === 8,
+    // Twelve, and the count is deliberately asserted loosely as a MINIMUM plus a
+    // named-membership test below. A hard equality here has now broken three
+    // times as genuine diagnostics were added -- the station-order convention
+    // check, the sign check, the dual-fit gate, then serial correlation, the
+    // loaded-bracket extrapolation guard and the station-angle check. What the
+    // UI actually needs to be true is that every returned check renders, not
+    // that there are exactly N of them, so the specific checks are asserted by
+    // name and the count only guards against a collapse to none.
+    check('at least the twelve named checks are reported',
+        (validation.verdict.checks || []).length >= 12,
         String((validation.verdict.checks || []).length));
+    check('the dual-fit sign gate is among them',
+        (validation.verdict.checks || []).some(
+            (c) => c.name === 'Differential sign not inverted'));
+    check('the serial-correlation check is among them',
+        (validation.verdict.checks || []).some(
+            (c) => c.name === 'Rounds are independent of each other'));
+    check('the extrapolation guard is among them',
+        (validation.verdict.checks || []).some(
+            (c) => c.name === 'Answer sits inside the values actually tried'));
     check('the convention check is among them',
         (validation.verdict.checks || []).some(
             (c) => c.name === 'Convention self-checkable'));

@@ -82,7 +82,15 @@ class TestReversedStationOrder(unittest.TestCase):
         stand still. Once they move, the reversal has to contradict itself, and
         the residuals finally show it.
         """
-        spread = [407.668, 407.618, 407.718, 407.668, 407.638, 407.698]
+        # The loaded values must STRADDLE the truth, and that is not a detail of
+        # test construction -- it is what an operator actually does.  You dial in
+        # from both sides, so the answer lands inside the range you tried.  The
+        # earlier version of this fixture loaded every round 100 um ABOVE the
+        # truth, which makes the answer a pure extrapolation: nothing in the set
+        # corroborates a value outside the values exercised.  The verdict now
+        # says so (the "Answer sits inside the values actually tried" check), and
+        # it is right to, so the fixture is fixed rather than the check relaxed.
+        spread = [407.468, 407.568, 407.418, 407.618, 407.498, 407.538]
         honest = estimate_master_data(build(rounds(spread)))
         reversed_set = estimate_master_data(build(rounds(spread, swap=True)))
 

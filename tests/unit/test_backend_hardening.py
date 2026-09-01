@@ -37,7 +37,12 @@ import unittest
 from flask import Flask
 
 from src.calibration.routes import build_blueprint
-from src.calibration.models import ValidationError
+from src.calibration.models import (
+    _COORD_LIMIT,
+    Trial,
+    ValidationError,
+    _coerce_float,
+)
 from src.calibration.service import MAX_TEST_CASES, CalibrationService
 from src.calibration.store import RunStore
 
@@ -663,6 +668,361 @@ class TestRunPathHelperRefusesTraversal(unittest.TestCase):
         with self.assertRaises(ValidationError) as caught:
             self.store.get("../../etc/passwd")
         self.assertTrue(caught.exception.not_found)
+
+
+# -- 6. OverflowError from a bare huge integer literal ----------------------- #
+
+
+#: A bare JSON integer with 400 digits.  `json.loads` keeps it as a Python int:
+#: there is no float conversion on the way in, so unlike the string "1e400" and
+#: the JSON float literal 1e400 it never becomes `inf` and never meets a
+#: finiteness check.  `float()` on it raises OverflowError, which is NOT a
+#: subclass of ValueError, so guards written as `except (TypeError, ValueError)`
+#: let it through and the request died as a generic 500.
+HUGE_INT_LITERAL = "9" * 400
+HUGE_INT = int(HUGE_INT_LITERAL)
+
+
+class TestHugeIntegerLiteralIsAFieldErrorNotACrash(ServiceTestCase):
+    """DEFECT 1: OverflowError became an HTTP 500.
+
+    Before the fix every one of the five coercion sites below raised
+    `OverflowError: int too large to convert to float` straight out of the
+    service, and the API's ValidationError handler never saw it -- the operator
+    got `{"error": "internal error"}` with no field named, for a payload that is
+    simply out of range.
+    """
+
+    def test_the_models_coercion_helper_records_a_field_error(self):
+        errors = {}
+        self.assertIsNone(_coerce_float(HUGE_INT, "readings.A1", errors))
+        self.assertEqual(errors["readings.A1"], "not a finite number")
+
+    def test_a_trial_reading_is_a_field_error_not_an_overflow(self):
+        with self.assertRaises(ValidationError) as caught:
+            Trial.from_payload(trial_body(readings={"A1": HUGE_INT}))
+        self.assertEqual(
+            caught.exception.fields["readings.A1"], "not a finite number"
+        )
+
+    def test_the_candidate_parser_names_the_axis(self):
+        with self.assertRaises(ValidationError) as caught:
+            self.service._parse_candidate(
+                {"TZ": HUGE_INT, "AY": TRUTH["AY"], "AZ": TRUTH["AZ"]}
+            )
+        self.assertEqual(caught.exception.fields["candidate.TZ"], "not a finite number")
+
+    def test_the_locks_parser_names_the_axis(self):
+        with self.assertRaises(ValidationError) as caught:
+            self.service._parse_locks({"TZ": HUGE_INT})
+        self.assertEqual(caught.exception.fields["locks.TZ"], "not a finite number")
+
+    def test_the_tool_lock_nominal_names_the_field(self):
+        with self.assertRaises(ValidationError) as caught:
+            self.service._parse_tool_lock({"nominal": HUGE_INT})
+        self.assertIn("tool_lock.nominal", caught.exception.fields)
+
+    def test_the_tool_lock_tolerance_names_the_field(self):
+        with self.assertRaises(ValidationError) as caught:
+            self.service._parse_tool_lock({"nominal": 127.005, "tolerance": HUGE_INT})
+        self.assertIn("tool_lock.tolerance", caught.exception.fields)
+
+    def test_the_string_and_json_float_forms_were_already_handled(self):
+        """The asymmetry that made the integer form easy to miss, confirmed rather
+        than assumed: "1e400" and the float literal 1e400 both become `inf` and
+        were already refused, so only the bare integer form was broken."""
+        self.assertEqual(json.loads("1e400"), float("inf"))
+        for form in ("1e400", 1e400):
+            with self.subTest(form=repr(form)):
+                errors = {}
+                self.assertIsNone(_coerce_float(form, "candidate.TZ", errors))
+                self.assertEqual(errors["candidate.TZ"], "not a finite number")
+
+
+class TestHugeIntegerLiteralOverHTTP(ServiceTestCase):
+    """DEFECT 1, on the wire: each site below answered 500 before the fix.
+
+    The literal is spliced into a raw body, because `json.dumps` of a Python int
+    produces exactly the same bare digits a real client sends and routing it
+    through the JSON encoder would hide that this is what arrives.
+    """
+
+    def _estimate_with(self, fragment: str) -> str:
+        body = json.dumps({"test_cases": [case_body(i) for i in range(8)]})
+        return body[:-1] + ", " + fragment + "}"
+
+    def test_a_huge_lock_is_400_with_the_axis_named(self):
+        response = self.post_raw(
+            "/api/v2/estimate",
+            self._estimate_with('"locks": {"TZ": %s}' % HUGE_INT_LITERAL),
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.get_json()["fields"]["locks.TZ"], "not a finite number"
+        )
+
+    def test_a_huge_tool_lock_nominal_is_400(self):
+        response = self.post_raw(
+            "/api/v2/estimate",
+            self._estimate_with('"tool_lock": {"nominal": %s}' % HUGE_INT_LITERAL),
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("tool_lock.nominal", response.get_json()["fields"])
+
+    def test_a_huge_tool_lock_tolerance_is_400(self):
+        response = self.post_raw(
+            "/api/v2/estimate",
+            self._estimate_with(
+                '"tool_lock": {"nominal": 127.005, "tolerance": %s}' % HUGE_INT_LITERAL
+            ),
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("tool_lock.tolerance", response.get_json()["fields"])
+
+    def test_a_huge_candidate_axis_is_400_on_adjust(self):
+        body = json.dumps(
+            {"test_cases": [case_body(i) for i in range(8)], "candidate": dict(TRUTH)}
+        )
+        raw = body.replace(
+            '"TZ": %s' % json.dumps(TRUTH["TZ"]), '"TZ": %s' % HUGE_INT_LITERAL
+        )
+        response = self.post_raw("/api/v2/adjust", raw)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("candidate.TZ", response.get_json()["fields"])
+
+    def test_a_huge_trial_reading_is_400_on_add(self):
+        run_id = self.service.start_run({})["run_id"]
+        body = json.dumps(trial_body()).replace(
+            '"A1": 0.0', '"A1": %s' % HUGE_INT_LITERAL
+        )
+        response = self.post_raw(f"/api/v2/runs/{run_id}/trials", body)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("readings.A1", response.get_json()["fields"])
+
+    def test_no_rejection_answers_500(self):
+        """The whole point: a request refused for being out of range must not be
+        reported to the operator as a server fault."""
+        fragments = (
+            '"locks": {"TZ": %s}' % HUGE_INT_LITERAL,
+            '"tool_lock": {"nominal": %s}' % HUGE_INT_LITERAL,
+            '"tool_lock": {"nominal": 127.005, "tolerance": %s}' % HUGE_INT_LITERAL,
+        )
+        for fragment in fragments:
+            with self.subTest(fragment=fragment[:40]):
+                response = self.post_raw(
+                    "/api/v2/estimate", self._estimate_with(fragment)
+                )
+                self.assertNotEqual(response.status_code, 500)
+                strict_json(response.get_data(as_text=True))
+
+
+# -- 7. candidate and locks bypassed every bound and type check -------------- #
+
+
+class TestCandidateAndLocksInheritTheTrialGuards(ServiceTestCase):
+    """DEFECT 2: `_parse_candidate` and `_parse_locks` rolled their own coercion.
+
+    They checked only NaN and the infinities, so they missed the two things the
+    Trial path had always caught: the coordinate bound and bools.  1e308 was
+    accepted and fed to the forward model, whose squares and sums overflow to
+    inf; Flask 3.0 serialises that as bare `Infinity`, which JSON.parse rejects,
+    so the browser lost the entire response to an HTTP 200.  And `float(True)`
+    is 1.0, so `{"locks": {"TZ": true}}` silently pinned TZ at 1 mm.
+    """
+
+    def _adjust_payload(self, candidate):
+        return {
+            "test_cases": [case_body(i) for i in range(8)],
+            "candidate": candidate,
+        }
+
+    def test_a_candidate_beyond_the_coordinate_limit_is_refused(self):
+        with self.assertRaises(ValidationError) as caught:
+            self.service._parse_candidate({"TZ": 1e308, "AY": 1e308, "AZ": 1e308})
+        for name in ("TZ", "AY", "AZ"):
+            self.assertIn(
+                "outside plausible range", caught.exception.fields[f"candidate.{name}"]
+            )
+
+    def test_a_lock_beyond_the_coordinate_limit_is_refused(self):
+        with self.assertRaises(ValidationError) as caught:
+            self.service._parse_locks({"TZ": 1e308})
+        self.assertIn("outside plausible range", caught.exception.fields["locks.TZ"])
+
+    def test_the_bound_is_the_same_one_the_trial_path_uses(self):
+        """Reused, not re-stated: a value just inside `_COORD_LIMIT` is accepted
+        and one just outside is not, on both parsers."""
+        inside = _COORD_LIMIT - 1.0
+        outside = _COORD_LIMIT + 1.0
+        self.assertEqual(
+            self.service._parse_locks({"TZ": inside}).TZ, inside
+        )
+        with self.assertRaises(ValidationError):
+            self.service._parse_locks({"TZ": outside})
+        self.assertEqual(
+            self.service._parse_candidate(
+                {"TZ": inside, "AY": inside, "AZ": inside}
+            )["TZ"],
+            inside,
+        )
+        with self.assertRaises(ValidationError):
+            self.service._parse_candidate(
+                {"TZ": outside, "AY": inside, "AZ": inside}
+            )
+
+    def test_a_boolean_lock_is_refused_instead_of_locking_at_one(self):
+        with self.assertRaises(ValidationError) as caught:
+            self.service._parse_locks({"TZ": True})
+        self.assertIn("locks.TZ", caught.exception.fields)
+
+    def test_a_boolean_candidate_axis_is_refused(self):
+        for value in (True, False):
+            with self.subTest(value=value):
+                with self.assertRaises(ValidationError) as caught:
+                    self.service._parse_candidate(
+                        {"TZ": value, "AY": TRUTH["AY"], "AZ": TRUTH["AZ"]}
+                    )
+                self.assertIn("candidate.TZ", caught.exception.fields)
+
+    def test_an_out_of_range_candidate_is_400_and_the_response_stays_parseable(self):
+        """The consequence in the browser: before the fix this was a 200 whose
+        body contained bare `Infinity` and could not be parsed at all."""
+        response = self.client.post("/api/v2/adjust", json=self._adjust_payload(
+            {"TZ": 1e308, "AY": 1e308, "AZ": 1e308}
+        ))
+        self.assertEqual(response.status_code, 400)
+        raw = response.get_data(as_text=True)
+        self.assertNotIn("Infinity", raw)
+        strict_json(raw)
+
+    def test_a_boolean_lock_is_400_over_http_and_locks_nothing(self):
+        response = self.client.post(
+            "/api/v2/estimate",
+            json={"test_cases": [case_body(i) for i in range(8)], "locks": {"TZ": True}},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("locks.TZ", response.get_json()["fields"])
+
+    def test_the_valid_paths_are_untouched(self):
+        """The guards are only defensible if real input still works: floats,
+        browser-sent strings, an empty box and an explicit null all behave as
+        they did before."""
+        self.assertEqual(
+            list(self.service._parse_locks({"TZ": None, "AY": ""}).locked_names), []
+        )
+        self.assertAlmostEqual(self.service._parse_locks({"TZ": "607.681"}).TZ, 607.681)
+        parsed = self.service._parse_candidate(
+            {name: str(value) for name, value in TRUTH.items()}
+        )
+        self.assertAlmostEqual(parsed["AZ"], TRUTH["AZ"])
+        response = self.client.post("/api/v2/adjust", json=self._adjust_payload(dict(TRUTH)))
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(strict_json(response.get_data(as_text=True))["adjust"]["available"])
+
+
+# -- 8. the summary formatter trusted data loaded from disk ------------------- #
+
+
+class TestSummaryToleratesUntrustedStoredValues(ServiceTestCase):
+    """DEFECT 3: `store._rehydrate` copies `derived`, `quality` and `notes` out of
+    a run file verbatim with no type checking, so an older or hand-edited file
+    could put a string where the `:+.4f` in `summarise` expects a number.  That
+    raised `TypeError: bad operand type for abs()` and the run became an HTTP
+    500 -- unopenable, with no way back to the data.  store.py is not ours to
+    change, so the formatting site absorbs it.
+    """
+
+    def _run_with_stored(self, derived=None, quality=None):
+        run_id = self.service.start_run({"machine_label": "hand edited"})["run_id"]
+        self.service.add_trial(run_id, trial_body())
+        record = self.service.store.get(run_id).trials[0]
+        record.derived.update(derived or {})
+        record.quality.update(quality or {})
+        return run_id
+
+    def test_a_non_numeric_centerline_does_not_raise(self):
+        for bad in ("n/a", None, {}, [], True, "1e400"):
+            with self.subTest(centerline=repr(bad)):
+                run_id = self._run_with_stored(derived={"centerline": bad})
+                payload = self.service.get_run(run_id)
+                self.assertIsInstance(payload["summary"], str)
+
+    def test_a_non_numeric_centerline_is_still_a_200(self):
+        run_id = self._run_with_stored(derived={"centerline": "n/a"})
+        response = self.client.get(f"/api/v2/runs/{run_id}")
+        self.assertEqual(response.status_code, 200)
+        strict_json(response.get_data(as_text=True))
+
+    def test_the_placeholder_replaces_the_number_rather_than_inventing_one(self):
+        """A fabricated 0.0000 would read as a perfect result; the summary has to
+        say the value is missing."""
+        run_id = self._run_with_stored(derived={"centerline": "n/a"})
+        summary = self.service.get_run(run_id)["summary"]
+        self.assertIn("unavailable", summary)
+        self.assertNotIn("+0.0000", summary)
+
+    def test_the_converged_wording_survives_it_too(self):
+        """The `converged` branch reads `latest.derived['centerline']` directly,
+        which is a second formatting site with the same exposure."""
+        run_id = self._run_with_stored(
+            derived={"centerline": "n/a"}, quality={"acceptable": True}
+        )
+        payload = self.service.get_run(run_id)
+        self.assertTrue(payload["converged"])
+        self.assertIn("unavailable", payload["summary"])
+
+    def test_ranking_still_prefers_a_real_number_over_an_unreadable_one(self):
+        """An unreadable round must sort last, not win `best` by comparing as
+        zero."""
+        run_id = self.service.start_run({})["run_id"]
+        self.service.add_trial(run_id, trial_body())
+        self.service.add_trial(run_id, trial_body())
+        run = self.service.store.get(run_id)
+        run.trials[0].derived["centerline"] = "n/a"
+        run.trials[1].derived["centerline"] = 0.004
+        self.assertEqual(self.service.summarise(run)["best"]["index"], 2)
+
+    def test_a_good_run_still_reports_its_number(self):
+        run_id = self.service.start_run({})["run_id"]
+        self.service.add_trial(run_id, trial_body())
+        summary = self.service.get_run(run_id)["summary"]
+        self.assertNotIn("unavailable", summary)
+        self.assertRegex(summary, r"[+-]\d+\.\d{4} mm")
+
+
+class TestStoredGradeIsSanitisedInTheExport(ServiceTestCase):
+    """DEFECT 3, second half: `grade` comes off disk unchecked as well, and the
+    CSV writer sanitised only `label`.  A grade of `=cmd|' /C calc'!A0` in a
+    hand-edited run file was written to the export as a live formula."""
+
+    FORMULA = "=cmd|' /C calc'!A0"
+
+    def _export_with_grade(self, grade):
+        run_id = self.service.start_run({})["run_id"]
+        self.service.add_trial(run_id, trial_body())
+        self.service.store.get(run_id).trials[0].quality["grade"] = grade
+        return self.service.export_csv(run_id)
+
+    def test_a_formula_grade_is_prefixed(self):
+        row = self._export_with_grade(self.FORMULA).splitlines()[1]
+        self.assertIn("'" + self.FORMULA, row)
+
+    def test_every_injection_prefix_is_covered(self):
+        for grade in ("=1+1", "+1", "-1+1", "@SUM(A1)"):
+            with self.subTest(grade=grade):
+                row = self._export_with_grade(grade).splitlines()[1]
+                self.assertIn("'" + grade, row)
+
+    def test_a_normal_grade_is_written_unchanged(self):
+        row = self._export_with_grade("good").splitlines()[1]
+        self.assertIn("good", row)
+        self.assertNotIn("'good", row)
+
+    def test_the_export_reuses_the_existing_sanitiser(self):
+        """One implementation, so label and grade can never drift apart."""
+        self.assertEqual(
+            self.service._sanitize_csv_field(self.FORMULA), "'" + self.FORMULA
+        )
 
 
 if __name__ == "__main__":

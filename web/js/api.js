@@ -111,10 +111,6 @@ export class CalibrationApi {
         return this.request('GET', '/api/v2/health');
     }
 
-    schema() {
-        return this.request('GET', '/api/v2/schema');
-    }
-
     createRun({ machineLabel = '', rotaryAxis = 'A' } = {}) {
         return this.request('POST', '/api/v2/runs', {
             machine_label: machineLabel,
@@ -124,10 +120,6 @@ export class CalibrationApi {
 
     getRun(runId) {
         return this.request('GET', `/api/v2/runs/${encodeURIComponent(runId)}`);
-    }
-
-    listRuns() {
-        return this.request('GET', '/api/v2/runs');
     }
 
     /**
@@ -168,22 +160,6 @@ export class CalibrationApi {
         });
     }
 
-    previewTrial(runId, trial) {
-        return this.request('POST', `/api/v2/runs/${encodeURIComponent(runId)}/preview`, trial);
-    }
-
-    addTrial(runId, trial) {
-        return this.request('POST', `/api/v2/runs/${encodeURIComponent(runId)}/trials`, trial);
-    }
-
-    updateTrial(runId, index, trial) {
-        return this.request(
-            'PUT',
-            `/api/v2/runs/${encodeURIComponent(runId)}/trials/${index}`,
-            trial
-        );
-    }
-
     deleteTrial(runId, index) {
         return this.request(
             'DELETE',
@@ -194,35 +170,4 @@ export class CalibrationApi {
     exportUrl(runId) {
         return `${this.baseUrl}/api/v2/runs/${encodeURIComponent(runId)}/export.csv`;
     }
-}
-
-/**
- * Build a trial payload from raw form strings.
- *
- * No validation and no coercion beyond trimming: the server owns validation, and
- * duplicating those rules here is how the two drift apart. Empty strings are
- * passed through so the server can name the missing field.
- */
-export function buildTrialPayload({ machine, master, readings, angles, gValue, label }) {
-    const body = {
-        machine: { x: machine.x, y: machine.y, z: machine.z },
-        master: { TZ: master.TZ, AY: master.AY, AZ: master.AZ },
-        readings: {
-            tool_output: readings.tool_output,
-            A1: readings.A1,
-            A2: readings.A2,
-            B1: readings.B1,
-            B2: readings.B2,
-        },
-        g_value: gValue === '' || gValue === undefined ? null : gValue,
-        label: (label || '').trim(),
-    };
-
-    // Omit the key entirely when no angle was entered, so the server applies its
-    // nominal defaults rather than receiving an empty object to interpret.
-    if (angles && Object.keys(angles).length > 0) {
-        body.readings.angles = angles;
-    }
-
-    return body;
 }

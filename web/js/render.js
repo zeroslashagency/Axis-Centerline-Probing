@@ -50,12 +50,30 @@ export function signed(value, decimals = 4) {
     return (number >= 0 ? '+' : '') + number.toFixed(decimals);
 }
 
-/** Millimetres rendered as microns, for values a machinist thinks of in um. */
-export function microns(value) {
-    if (value === null || value === undefined || Number.isNaN(Number(value))) {
+/**
+ * Millimetres rendered as microns -- the single mm-to-um helper for the whole UI.
+ *
+ * Four near-identical copies of this conversion existed (one per module), which
+ * is four places for the decimals or the unit string to drift apart. The options
+ * cover every shape that was in use:
+ *
+ *   microns(v)                        -> "12.3 &micro;m"  (default display form)
+ *   microns(v, { decimals: 2 })       -> "12.34 &micro;m"
+ *   microns(v, { unit: false })       -> "12.3"
+ *   microns(v, { raw: true })         -> 12.3            (Number, for arithmetic)
+ *
+ * `raw` is deliberately unguarded: chart geometry wants the NaN to propagate to
+ * the scale rather than a dash smuggled into a coordinate.
+ */
+export function microns(value, { decimals = 1, unit = true, raw = false } = {}) {
+    if (raw) {
+        return Number(value) * 1000;
+    }
+    if (value === null || value === undefined || !Number.isFinite(Number(value))) {
         return '&mdash;';
     }
-    return `${(Number(value) * 1000).toFixed(1)} &micro;m`;
+    const text = (Number(value) * 1000).toFixed(decimals);
+    return unit ? `${text} &micro;m` : text;
 }
 
 export function gradeClass(grade) {
@@ -186,142 +204,6 @@ export function deviationChart(trend, limit) {
         Bar length is distance from a centred axis; shorter is better.
         The amber line marks the ${limit} mm tolerance.
     </p>
-</div>`;
-}
-
-/** Per-gate pass/fail table. Every gate that affects the grade is shown. */
-export function gatesPanel(quality) {
-    const gates = quality.gates || [];
-    if (!gates.length) return '';
-
-    const rows = gates
-        .map(
-            (gate) => `
-<div class="flex items-center justify-between gap-4 py-2 border-b border-white/5">
-    <span class="text-sm text-white/60 capitalize">${escapeHtml(gate.name.replace(/_/g, ' '))}</span>
-    <div class="flex items-center gap-4">
-        <span class="mono text-sm ${gate.pass ? 'text-emerald-400' : 'text-red-400'}">${fmt(gate.value)}</span>
-        <span class="text-xs text-white/30">limit ${fmt(gate.limit, 3)}</span>
-        <span class="badge ${gate.pass ? 'bg-emerald-500/10 text-emerald-400' : 'bg-red-500/10 text-red-400'}">
-            ${gate.pass ? 'pass' : 'fail'}
-        </span>
-    </div>
-</div>`
-        )
-        .join('');
-
-    return `
-<div>
-    <p class="field-label mb-2">Quality gates &mdash; ${quality.gates_passed}/${quality.gates_total} passed</p>
-    ${rows}
-</div>`;
-}
-
-/**
- * Result card for one evaluated trial.
- *
- * Leads with the instruction, not the numbers. An operator needs to know what
- * to do at the machine; the metrics are supporting evidence underneath.
- */
-export function resultCard(payload) {
-    const derived = payload.derived || {};
-    const quality = payload.quality || {};
-    const correction = payload.correction || {};
-    const guidance = payload.guidance || {};
-    const stored = payload.stored;
-
-    const accent = guidance.converged
-        ? 'from-emerald-500/10 to-emerald-600/5 border-emerald-500/20'
-        : guidance.action === 're-probe'
-          ? 'from-yellow-500/10 to-yellow-600/5 border-yellow-500/20'
-          : 'from-sky-500/10 to-sky-600/5 border-sky-500/20';
-
-    const delta = correction.delta || {};
-    const next = correction.next_master || {};
-    const changed = Object.keys(delta).filter((key) => Math.abs(delta[key]) > 1e-9);
-
-    const correctionBlock = `
-<div class="space-y-4">
-    <div class="flex items-baseline gap-3">
-        <span class="badge bg-sky-500/10 text-sky-400 border border-sky-500/20">Calculated Correction</span>
-        <p class="text-xs text-white/40">Apply these adjustments to machine parameters</p>
-    </div>
-    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-        ${['TZ', 'AY', 'AZ']
-            .map((key) => {
-                const value = delta[key] || 0;
-                const active = Math.abs(value) > 1e-9;
-                return `
-<div class="bg-white/5 rounded-2xl p-5 border ${active ? 'border-sky-500/25' : 'border-white/5'}">
-    <p class="field-label mb-2">${key} ${active ? '→ ' + fmt(next[key], 4) : ''}</p>
-    <p class="mono text-3xl font-bold ${active ? 'text-sky-400' : 'text-white/30'}">
-        ${active ? signed(value) : '—'}
-    </p>
-    <p class="text-xs mt-1 ${active ? 'text-sky-300' : 'text-white/25'}">
-        ${active ? 'mm adjustment needed' : 'no change required'}
-    </p>
-</div>`;
-            })
-            .join('')}
-    </div>
-</div>`;
-
-    const rationale = (correction.rationale || [])
-        .map((line) => `<li class="text-sm text-white/50 leading-relaxed">${escapeHtml(line)}</li>`)
-        .join('');
-
-    const notes = (payload.notes || [])
-        .map(
-            (note) => `
-<li class="text-sm text-yellow-200/70 leading-relaxed">${escapeHtml(note)}</li>`
-        )
-        .join('');
-
-    return `
-<div class="bezel animate-fade-in-up">
-  <div class="bezel-inner p-8 md:p-10 space-y-8">
-
-    <div class="flex items-start justify-between gap-4 flex-wrap">
-        <div>
-            <span class="badge ${stored ? 'bg-emerald-500/10 text-emerald-400' : 'bg-white/5 text-white/50'}">
-                ${stored ? `Recorded as trial ${payload.trial_count}` : 'Preview only, not recorded'}
-            </span>
-        </div>
-        <span class="badge ${gradeBadge(quality.grade)}">${escapeHtml(quality.grade || '')}</span>
-    </div>
-
-    <div class="bg-gradient-to-br ${accent} border rounded-3xl p-6 md:p-8 space-y-2">
-        <p class="field-label">Next step</p>
-        <p class="text-2xl md:text-3xl font-semibold tracking-tight">${escapeHtml(guidance.headline || '')}</p>
-        <p class="text-white/60 leading-relaxed">${escapeHtml(guidance.detail || '')}</p>
-    </div>
-
-    ${correctionBlock}
-
-    <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <div>
-            <p class="field-label">Centerline error</p>
-            <p class="mono text-3xl ${quality.centerline_within_target ? 'text-emerald-400' : 'text-white'}">${signed(derived.centerline)}</p>
-            <p class="text-xs text-white/40 mt-1">${microns(derived.centerline)} &middot; (B1 &minus; A2) / 2</p>
-        </div>
-        <div>
-            <p class="field-label">Reading spread</p>
-            <p class="mono text-3xl text-white/80">${fmt(derived.variance, 3)}</p>
-            <p class="text-xs text-white/40 mt-1">max &minus; min of A1, A2, B1, B2</p>
-        </div>
-        <div>
-            <p class="field-label">Zero drift</p>
-            <p class="mono text-3xl text-white/80">${fmt(derived.drift, 3)}</p>
-            <p class="text-xs text-white/40 mt-1">|B2 &minus; A1|, same station</p>
-        </div>
-    </div>
-
-    ${gatesPanel(quality)}
-
-    ${rationale ? `<div><p class="field-label mb-3">Why these numbers</p><ul class="space-y-2">${rationale}</ul></div>` : ''}
-    ${notes ? `<div><p class="field-label mb-3">Worth checking</p><ul class="space-y-2">${notes}</ul></div>` : ''}
-
-  </div>
 </div>`;
 }
 

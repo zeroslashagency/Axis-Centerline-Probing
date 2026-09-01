@@ -29,11 +29,6 @@
     animation: fadeInUp 0.8s var(--ease-out-expo) forwards;
 }
 
-.delay-100 { animation-delay: 0.1s; }
-.delay-200 { animation-delay: 0.2s; }
-.delay-300 { animation-delay: 0.3s; }
-.delay-400 { animation-delay: 0.4s; }
-
 /*
  * Respect the OS reduced-motion setting.  Entrance animations start at
  * opacity 0, so simply disabling them would leave the page invisible; the
@@ -422,45 +417,3 @@ details[open] > summary {
     margin: 0;
 }
 
-/* ── Lock controls ──────────────────────────────────────────────────────── */
-/*
- * A locked axis is a deliberate override of the measurement, so the control that
- * does it is coloured differently from every other input on the page -- purple
- * rather than the sky accent used for fitted values.  Same colour is used for
- * locked series in the charts.
- */
-.lock-toggle {
-    appearance: none;
-    -webkit-appearance: none;
-    width: 1rem;
-    height: 1rem;
-    border-radius: 0.3rem;
-    border: 1px solid rgba(255, 255, 255, 0.25);
-    background: rgba(255, 255, 255, 0.05);
-    cursor: pointer;
-    position: relative;
-    flex-shrink: 0;
-    transition: background 0.2s ease, border-color 0.2s ease;
-}
-
-.lock-toggle:checked {
-    background: #a855f7;
-    border-color: #c084fc;
-}
-
-.lock-toggle:checked::after {
-    content: "";
-    position: absolute;
-    left: 0.28rem;
-    top: 0.1rem;
-    width: 0.28rem;
-    height: 0.55rem;
-    border: solid #fff;
-    border-width: 0 2px 2px 0;
-    transform: rotate(45deg);
-}
-
-.lock-toggle:focus-visible {
-    outline: 2px solid rgba(192, 132, 252, 0.8);
-    outline-offset: 2px;
-}

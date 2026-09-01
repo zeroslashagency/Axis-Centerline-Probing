@@ -29,7 +29,7 @@ from flask import Blueprint, Response, jsonify, request
 
 from src.calibration.models import ValidationError
 from src.calibration.service import CalibrationService
-from src.calibration.store import RunStore
+from src.calibration.store import RUN_ID_RE, RunStore, is_valid_run_id
 
 __all__ = ["build_blueprint"]
 
@@ -46,6 +46,31 @@ def _json_body() -> Dict[str, Any]:
     if not isinstance(body, dict):
         raise ValidationError("expected a JSON object", {"body": "not an object"})
     return body
+
+
+def _checked_run_id(run_id: str) -> str:
+    """Reject any run id that this server could not have generated.
+
+    The id arrives from the URL path and, on the CSV route, leaves again inside a
+    quoted `Content-Disposition` filename parameter.  Traversal was already
+    contained in the store and Werkzeug refuses CR/LF in a header value, so the
+    remaining exposure is header-PARAMETER injection: an id containing a double
+    quote closes the quoted filename early and appends attacker-chosen
+    Content-Disposition parameters.  Validating the whole string against the
+    generated format (`store.RUN_ID_RE`) closes that at the boundary and costs
+    nothing, because no real id has anything but hex digits and hyphens in it.
+
+    Returns the normal 404 shape rather than a 400: a malformed id is by
+    definition not a run that exists, and answering "not found" avoids telling a
+    prober which of its inputs the parser choked on.
+    """
+    if not is_valid_run_id(run_id):
+        raise ValidationError(
+            f"unknown run: {run_id}",
+            {"run_id": f"must match {RUN_ID_RE.pattern}"},
+            not_found=True,
+        )
+    return run_id
 
 
 def build_blueprint(service: CalibrationService | None = None,
@@ -228,10 +253,20 @@ def build_blueprint(service: CalibrationService | None = None,
 
     @bp.get("/runs/<run_id>")
     def get_run(run_id: str) -> Response:
+        # Not format-checked on purpose: this route only echoes the id inside a
+        # JSON body, where jsonify escapes it, and the store already refuses a
+        # traversing id.  `_checked_run_id` is applied where the id leaves the
+        # JSON envelope -- see export_run.
         return jsonify(svc.get_run(run_id))
 
     @bp.get("/runs/<run_id>/export.csv")
     def export_run(run_id: str) -> Response:
+        # Validate BEFORE the id reaches either the store or the header.  A
+        # malformed id already produced a 404 from the store, so the observable
+        # behaviour is unchanged for real clients; what changes is that an id
+        # containing a double quote can no longer reach the interpolation below
+        # and break out of the quoted filename parameter.
+        run_id = _checked_run_id(run_id)
         csv_text = svc.export_csv(run_id)
         return Response(
             csv_text,

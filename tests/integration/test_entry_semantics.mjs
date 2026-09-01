@@ -303,13 +303,16 @@ const FIELDS = ['tz', 'ay', 'az', 'r', 'a1', 'a2', 'b1', 'b2'];
 
 async function main() {
     const { CalibrationApi } = await import(join(UI_DIR, 'js', 'api.js'));
-    const { CalibratorApp, normaliseNumericPaste } =
+    const { CalibratorApp, normaliseNumericPaste, normaliseTrailingSign } =
         await import(join(UI_DIR, 'js', 'app.js'));
 
     section('The paste normaliser is reachable as a unit');
     check('app.js exports normaliseNumericPaste',
         typeof normaliseNumericPaste === 'function',
         `got ${typeof normaliseNumericPaste}`);
+    check('app.js exports normaliseTrailingSign',
+        typeof normaliseTrailingSign === 'function',
+        `got ${typeof normaliseTrailingSign}`);
 
     section('Paste normaliser: the exact strings measured in Chrome');
     // Every case here reported validity.valid true and badInput false in a real
@@ -321,10 +324,22 @@ async function main() {
         return out === null ? null : Number(out);
     };
 
-    check('"607,681" is a comma decimal, not 607681',
-        num('607,681') === 607.681, String(normaliseNumericPaste('607,681')));
-    check('"-607,681" keeps its sign and its decimal',
-        num('-607,681') === -607.681, String(normaliseNumericPaste('-607,681')));
+    // REVISED, deliberately. "607,681" was previously converted to 607.681 on the
+    // grounds that a comma is a European decimal separator. That is a guess: the
+    // exact same string is en-US thousands grouping for 607681. One comma, no
+    // dot, three digits after it and at least one before it is precisely the
+    // ambiguous grouping shape, and a wrong guess here is the factor-of-1000
+    // error this whole file exists to stop. It is now refused so the operator
+    // re-keys it. "607,68" (two decimals, no grouping convention writes that) is
+    // still converted, and is asserted further down.
+    check('"607,681" is refused: grouping and 3-decimal readings both fit',
+        normaliseNumericPaste('607,681') === null,
+        String(normaliseNumericPaste('607,681')));
+    check('"-607,681" is refused for the same ambiguity, sign notwithstanding',
+        normaliseNumericPaste('-607,681') === null,
+        String(normaliseNumericPaste('-607,681')));
+    check('"607,68" is an unambiguous decimal comma',
+        num('607,68') === 607.68, String(normaliseNumericPaste('607,68')));
     check('"−607.681" (U+2212) keeps the sign it used to lose',
         num('−607.681') === -607.681, String(normaliseNumericPaste('−607.681')));
     check('"+607.681" drops the redundant plus',
@@ -348,6 +363,103 @@ async function main() {
     });
     check('a sign is never invented for a rejected paste',
         normaliseNumericPaste('--5') !== '5' && normaliseNumericPaste('--5') !== '-5');
+
+    section('Trailing sign: the last keystroke states the sign, or it is refused');
+    // Shop habit is digits-then-sign, so a trailing sign SETS the sign and never
+    // touches the magnitude. The bug being pinned down here: the old code captured
+    // a leading sign and then threw it away on the trailing-'+' path, so "-607+"
+    // came back "607" -- a silent flip on the exact feature added for this habit.
+    [
+        // [input, expected, why]
+        ['607-', '-607', 'trailing minus makes it negative'],
+        ['-607-', '-607', 'leading and trailing agree, so the leading one is redundant'],
+        ['607+', '607', 'trailing plus makes it positive'],
+        ['+607+', '607', 'both plus: redundant, magnitude untouched'],
+        ['607.681-', '-607.681', 'decimals are carried through unchanged'],
+        ['607 -', '-607', 'space before the sign is how it is actually keyed'],
+        // Conflicting signs: the operator either changed their mind or fumbled a
+        // key, and neither "607" nor "-607" is defensible. Refuse, do not guess.
+        ['-607+', null, 'CONFLICT: leading minus vs trailing plus is ambiguous'],
+        ['+607-', null, 'CONFLICT: leading plus vs trailing minus is ambiguous'],
+        // No trailing sign at all -> null means "nothing to do", by design.
+        ['607', null, 'no trailing sign, so there is nothing to normalise'],
+        ['-607', null, 'already signed, nothing trailing to apply'],
+        ['-', null, 'a lone minus stays typable'],
+        ['', null, 'empty is empty'],
+        ['5-3', null, 'not a trailing sign, that is arithmetic'],
+        ['--5', null, 'a doubled sign is not a measurement'],
+    ].forEach(([input, expected, why]) => {
+        const out = normaliseTrailingSign(input);
+        check(`normaliseTrailingSign("${input}") -> ${JSON.stringify(expected)} (${why})`,
+            out === expected, String(out));
+    });
+    check('"-607+" is never silently flipped to a positive 607',
+        normaliseTrailingSign('-607+') !== '607');
+
+    section('Comma and space notation is unambiguous or it is refused');
+    // Each rejection below replaces a silent 1000x error.
+    [
+        ['1,234', null,
+            'AMBIGUOUS: en-US grouping (1234) or European 3-decimal (1.234). Old code gave 1.234'],
+        ['1.234,5', null,
+            'AMBIGUOUS: mixed dot+comma notation, no locale-free reading. Old code gave 1.2345'],
+        ['-1,234', null, 'AMBIGUOUS: same shape, sign changes nothing'],
+        ['12 34', null,
+            'AMBIGUOUS: interior space could be grouping or two mis-pasted cells. Old code gave 1234'],
+        ['607 681', null, 'AMBIGUOUS: interior space, same reason'],
+        ['1,2', '1.2', 'one decimal after the comma is not any grouping convention'],
+        ['607,68', '607.68', 'two decimals after the comma: unambiguous decimal comma'],
+        ['1,234,567', '1234567', 'more than one comma can only be grouping'],
+        ['1234', '1234', 'plain digits need no interpretation'],
+    ].forEach(([input, expected, why]) => {
+        const out = normaliseNumericPaste(input);
+        check(`normaliseNumericPaste("${input}") -> ${JSON.stringify(expected)} (${why})`,
+            out === expected, String(out));
+    });
+
+    section('Both paths refuse what the server would silently coerce');
+    // float("1e3") is 1000.0 and float("٥") is 5.0 in Python, so anything of this
+    // shape that gets through is a different number than the operator keyed.
+    [
+        ['1e3', 'scientific notation: the server would coerce it to 1000.0'],
+        ['1E3', 'same, uppercase'],
+        ['1e-3', 'same, negative exponent'],
+        ['٥', 'Arabic-Indic five: the server would coerce it to 5.0'],
+        ['٥٠٧', 'Arabic-Indic digits, longer'],
+        ['１２３', 'fullwidth digits coerce too'],
+        ['0x10', 'hex would be 16 via Number()'],
+        ['Infinity', 'not a measurement'],
+        ['NaN', 'not a measurement'],
+        ['mm', 'a bare unit with no number in front is not a measurement'],
+    ].forEach(([input, why]) => {
+        check(`normaliseNumericPaste("${input}") is refused (${why})`,
+            normaliseNumericPaste(input) === null,
+            String(normaliseNumericPaste(input)));
+    });
+    // A stated unit IS accepted, because the number in front of it is unambiguous
+    // -- the operator who pastes "607mm" out of a note meant 607. This is the
+    // deliberate counterpart to the bare "mm" rejection above.
+    check('"607mm" keeps its number once the stated unit comes off',
+        normaliseNumericPaste('607mm') === '607',
+        String(normaliseNumericPaste('607mm')));
+
+    section('Values that must survive exactly as keyed');
+    [
+        ['0', '0', 'zero is a real reading, not an absence'],
+        ['-0', '-0', 'a negative zero is kept verbatim rather than tidied to 0'],
+        ['.5', '.5', 'a leading-dot decimal is valid and is not rewritten'],
+        ['607', '607', 'plain integer'],
+        ['-607.681', '-607.681', 'the canonical signed measurement'],
+    ].forEach(([input, expected, why]) => {
+        const out = normaliseNumericPaste(input);
+        check(`normaliseNumericPaste("${input}") -> ${JSON.stringify(expected)} (${why})`,
+            out === expected, String(out));
+    });
+    check('"-0" is still numerically zero after normalising',
+        Number(normaliseNumericPaste('-0')) === 0);
+    check('"1." is a mid-typing state, so the paste path refuses it',
+        normaliseNumericPaste('1.') === '1.' || normaliseNumericPaste('1.') === null,
+        String(normaliseNumericPaste('1.')));
 
     section('The delegated paste handler applies the normaliser');
     // Proves the wiring, not just the function: the handler lives on the tbody
@@ -373,12 +485,26 @@ async function main() {
         .querySelectorAll('tr[data-row-id]')[0]
         .querySelector('input[data-field="tz"]');
 
-    check('pasting "607,681" into a cell lands 607.681',
-        Number(pasteInto(tzCell, '607,681')) === 607.681, tzCell.value);
+    check('pasting "607,68" into a cell lands 607.68',
+        Number(pasteInto(tzCell, '607,68')) === 607.68, tzCell.value);
     check('pasting a unicode minus lands a negative number',
         Number(pasteInto(tzCell, '−607.681')) === -607.681, tzCell.value);
-    check('pasting rubbish leaves the cell empty for validation to name',
-        pasteInto(tzCell, 'abc') === '', tzCell.value);
+
+    // REVISED: a refused paste used to blank the cell, which is indistinguishable
+    // from a cell nobody filled in -- and a row pasted that way was dropped as
+    // blank while the fit was still presented as complete. The previous value now
+    // stays put and the refusal is announced.
+    const keptValue = tzCell.value;
+    check('a refused paste leaves the previous value intact',
+        pasteInto(tzCell, 'abc') === keptValue, tzCell.value);
+    check('a refused paste marks the cell invalid for a screen reader',
+        tzCell.getAttribute('aria-invalid') === 'true');
+    check('a refused paste says so in the existing toast channel',
+        pasteApp.el('toast-stack').children.length > 0);
+    check('an accepted paste clears the refusal marking again',
+        Number(pasteInto(tzCell, '-12.5')) === -12.5
+            && tzCell.getAttribute('aria-invalid') === null,
+        `${tzCell.value} / ${tzCell.getAttribute('aria-invalid')}`);
 
     section('Every entry cell has an accessible name of its own');
     // Pre-fix, only tz/ay/az carried an aria-label and the four reading cells

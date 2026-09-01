@@ -74,21 +74,64 @@ export function verdictPanel(estimate) {
     const { verdict } = validation;
     const style = gradeStyle(verdict.grade);
 
-    const checks = (verdict.checks || [])
-        .map(
-            (check) => `
+    const checkList = verdict.checks || [];
+
+    // A check the backend could not form comes back as `pass: true, assessed:
+    // false`, and the backend EXCLUDES it from checks_passed. Drawing it as a
+    // green tick was the most misleading thing in this UI: nine ticks above a
+    // count of seven, with nothing saying which two never ran. So there are
+    // three states here, not two. A MISSING `assessed` property means an older
+    // payload, where every check reported was genuinely assessed.
+    const unassessedCount = Number.isFinite(Number(verdict.checks_unassessed))
+        ? Number(verdict.checks_unassessed)
+        : checkList.filter((check) => check.assessed === false).length;
+
+    const checks = checkList
+        .map((check) => {
+            const assessed = check.assessed !== false;
+            const state = !assessed ? 'unassessed' : check.pass ? 'pass' : 'fail';
+
+            // Glyphs are decoration: every state carries a text equivalent right
+            // after it, because a colour and a tick are not readable aloud.
+            const GLYPH = { pass: '&check;', fail: '&times;', unassessed: '&ndash;' };
+            const GLYPH_TONE = {
+                pass: 'text-emerald-400',
+                fail: 'text-red-400',
+                unassessed: 'text-white/30',
+            };
+            const SR_TEXT = { pass: 'passed', fail: 'failed', unassessed: 'not assessed' };
+            const STAT_TONE = {
+                pass: 'text-white/40',
+                fail: 'text-red-300',
+                unassessed: 'text-white/30',
+            };
+
+            // The backend puts its reason in `statistic` ("not assessed: ...") and
+            // in `detail`; both are shown rather than summarised, so the operator
+            // learns what would make the check assessable.
+            const reason = check.statistic || '';
+
+            return `
 <div class="flex items-start gap-3 py-2.5 border-b border-white/5 last:border-0">
-    <span class="mt-0.5 shrink-0 ${check.pass ? 'text-emerald-400' : 'text-red-400'}"
-          aria-hidden="true">${check.pass ? '&check;' : '&times;'}</span>
+    <span class="mt-0.5 shrink-0 ${GLYPH_TONE[state]}" aria-hidden="true">${GLYPH[state]}</span>
+    <span class="sr-only">${SR_TEXT[state]}:</span>
     <div class="min-w-0 flex-1">
-        <p class="text-sm text-white/80">${escapeHtml(check.name)}</p>
+        <p class="text-sm ${assessed ? 'text-white/80' : 'text-white/50'}">${escapeHtml(check.name)}</p>
         <p class="text-xs text-white/40 leading-relaxed">${escapeHtml(check.detail || '')}</p>
+        ${
+            assessed
+                ? ''
+                : `<p class="text-[10px] text-yellow-400/70 leading-relaxed">
+            not assessed &mdash; this check could not be formed from this data, so it
+            counts as neither a pass nor a failure${reason ? `: ${escapeHtml(reason)}` : ''}
+        </p>`
+        }
     </div>
-    <span class="mono text-xs shrink-0 ${check.pass ? 'text-white/40' : 'text-red-300'}">
-        ${escapeHtml(check.statistic || '')}
+    <span class="mono text-xs shrink-0 ${STAT_TONE[state]}">
+        ${escapeHtml(reason)}
     </span>
-</div>`
-        )
+</div>`;
+        })
         .join('');
 
     return `
@@ -99,6 +142,17 @@ export function verdictPanel(estimate) {
         <span class="text-xs text-white/40">
             ${verdict.checks_passed} of ${verdict.checks_total} checks passed
         </span>
+        ${
+            // Without this the arithmetic reads as an unexplained shortfall: the
+            // unassessed checks are neither passes nor failures, so they have to
+            // be named for "7 of 9" to add up in the operator's head.
+            unassessedCount > 0
+                ? `<span class="text-xs text-yellow-400/80" role="status"
+              aria-label="${unassessedCount} check(s) could not be assessed, and are counted as neither passed nor failed">
+            ${unassessedCount} not assessed
+        </span>`
+                : ''
+        }
     </div>
 
     <div class="bg-gradient-to-br ${style.panel} border rounded-3xl p-6 md:p-8 space-y-2">

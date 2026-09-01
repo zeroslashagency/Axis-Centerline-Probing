@@ -101,8 +101,14 @@ def _coerce_float(value: Any, field_name: str, errors: Dict[str, str]) -> Option
     Rejects bool, None, empty string, NaN and infinity.  `True` is an int in
     Python and would silently become 1.0, so it is checked explicitly.
     """
-    if value is None or isinstance(value, bool):
+    if value is None:
         errors[field_name] = "required"
+        return None
+    if isinstance(value, bool):
+        # `float(True)` is 1.0, so a bool would sail through as a real reading.
+        # Named as a type error rather than "required" so a caller reusing this
+        # helper for an OPTIONAL field still reports something truthful.
+        errors[field_name] = "not a number: bool"
         return None
 
     if isinstance(value, str):
@@ -112,7 +118,7 @@ def _coerce_float(value: Any, field_name: str, errors: Dict[str, str]) -> Option
             return None
         try:
             value = float(text)
-        except ValueError:
+        except (ValueError, OverflowError):
             errors[field_name] = f"not a number: {value!r}"
             return None
 
@@ -120,7 +126,17 @@ def _coerce_float(value: Any, field_name: str, errors: Dict[str, str]) -> Option
         errors[field_name] = f"not a number: {type(value).__name__}"
         return None
 
-    result = float(value)
+    try:
+        result = float(value)
+    except OverflowError:
+        # A bare JSON integer literal with hundreds of digits stays an int
+        # through `json.loads` -- there is no float conversion on the way in, so
+        # it never becomes `inf` and the finiteness check below never sees it.
+        # `float()` on it raises OverflowError, which is NOT a ValueError, so
+        # without this branch the request died as a generic 500 instead of a
+        # named field error.
+        errors[field_name] = "not a finite number"
+        return None
     if math.isnan(result) or math.isinf(result):
         errors[field_name] = "not a finite number"
         return None

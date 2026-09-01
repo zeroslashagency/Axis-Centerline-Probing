@@ -420,6 +420,150 @@ def scenario_identical_loaded(
     return rows
 
 
+def scenario_thermal_ramp(
+    gen: SyntheticGenerator,
+    truth: Dict[str, float],
+    n_rounds: int,
+    sigma: float,
+    ramp_per_round: float = 0.085,
+    tool_tracks_ramp: bool = True,
+    **kwargs
+) -> List[Tuple[float, float, float, float, float, float, float, float]]:
+    """A common-mode ramp on every station, taken from the real 2014 shop log.
+
+    WHY THIS SCENARIO EXISTS
+    ------------------------
+    Every other scenario here perturbs data around a static truth with i.i.d.
+    Gaussian noise.  The only real dataset this project has -- 12 trials on a
+    Hurco VMX SR over four days, in `tests/fixtures/Centerline_Hurco_4th_AXIS.csv`
+    -- does not look like that at all.  Its readings climb steadily and together:
+    ordinary least squares across the 12 trials gives +84.0, +85.5 and
+    +96.6 micron per trial on the three populated stations, a common-mode march
+    of roughly 1 mm over the four days.  The reference tool value climbs with it
+    at r = 0.99, which identifies it as tool/setup common mode rather than
+    geometry.
+
+    That is 50x larger than the biggest drift any other scenario injects, and
+    roughly 5x worse per round than DRIFTING_TRUTH.  So the dominant behaviour of
+    the only real data available had never been tested by any of the 16,000 fits
+    the thresholds were tuned against.  This scenario fixes that.
+
+    A common-mode shift aliases directly into TZ, because the common mode is
+    `(A1+A2+B1+B2)/4` and TZ is the only parameter it feeds.  The correct
+    outcome is therefore NOT a good fit -- it is a refusal.  A run of this
+    scenario that grades `trustworthy` is a bug in the estimator, and the
+    accompanying test asserts exactly that.
+
+    `ramp_per_round` defaults to 0.085 mm, the fitted real slope.
+    """
+    rows = []
+    offsets = gen._generate_loaded_offsets(n_rounds)
+    base_tool = kwargs.get("tool_r", 127.0)
+    resolution = kwargs.get("resolution", 0.001)
+
+    for index, offset in enumerate(offsets):
+        loaded = {
+            "TZ": truth["TZ"] + offset,
+            "AY": truth["AY"] + offset * 0.5,
+            "AZ": truth["AZ"] - offset * 0.3,
+        }
+        predicted = predict_readings(truth, loaded)
+
+        # The ramp is the same on all four stations: it is a datum march, not a
+        # geometric change, which is why it lands wholly on the common mode.
+        ramp = ramp_per_round * index
+        tool_r = base_tool + (ramp if tool_tracks_ramp else 0.0)
+        noise = [gen.rng.gauss(0, sigma) for _ in range(4)]
+
+        readings = {
+            "A1": quantise(predicted["A1"] + noise[0] + ramp, resolution),
+            "A2": quantise(predicted["A2"] + noise[1] + ramp, resolution),
+            "B1": quantise(predicted["B1"] + noise[2] + ramp, resolution),
+            "B2": quantise(predicted["B2"] + noise[3] + ramp, resolution),
+        }
+
+        rows.append((
+            loaded["TZ"],
+            loaded["AY"],
+            loaded["AZ"],
+            tool_r,
+            readings["A1"],
+            readings["A2"],
+            readings["B1"],
+            readings["B2"],
+        ))
+
+    return rows
+
+
+def scenario_correlated_noise(
+    gen: SyntheticGenerator,
+    truth: Dict[str, float],
+    n_rounds: int,
+    sigma: float,
+    rho: float = 0.8,
+    **kwargs
+) -> List[Tuple[float, float, float, float, float, float, float, float]]:
+    """AR(1) noise across rounds: breaks independence without shifting the mean.
+
+    The estimator's uncertainty rests on rounds being independent -- pooled
+    repeatability treats N rounds as N degrees of freedom (GUM JCGM 100:2008
+    section 4.2).  If consecutive rounds are correlated instead, the pooled
+    estimate understates the true scatter and every interval comes out too
+    narrow, while chi squared can still look perfectly healthy because the
+    within-round drift mode is unaffected.
+
+    This is a subtler cousin of THERMAL_RAMP: no monotone march, no mean shift,
+    just memory between rounds, which is what a slowly warming machine or a
+    settling fixture actually produces.  `rho = 0.8` is a strong but plausible
+    correlation; the innovation is scaled by `sqrt(1 - rho^2)` so the marginal
+    standard deviation stays exactly `sigma` and the scenario is directly
+    comparable with CLEAN at the same sigma.
+
+    Expected consequence: coverage below nominal at a chi squared that does not
+    flag it.  If measured coverage here matches CLEAN, the independence
+    assumption is not actually load-bearing and that is worth knowing too.
+    """
+    rows = []
+    offsets = gen._generate_loaded_offsets(n_rounds)
+    resolution = kwargs.get("resolution", 0.001)
+    innovation_scale = math.sqrt(max(1.0 - rho * rho, 0.0))
+    carried = [0.0, 0.0, 0.0, 0.0]
+
+    for offset in offsets:
+        loaded = {
+            "TZ": truth["TZ"] + offset,
+            "AY": truth["AY"] + offset * 0.5,
+            "AZ": truth["AZ"] - offset * 0.3,
+        }
+        predicted = predict_readings(truth, loaded)
+
+        carried = [
+            rho * previous + gen.rng.gauss(0, sigma) * innovation_scale
+            for previous in carried
+        ]
+
+        readings = {
+            "A1": quantise(predicted["A1"] + carried[0], resolution),
+            "A2": quantise(predicted["A2"] + carried[1], resolution),
+            "B1": quantise(predicted["B1"] + carried[2], resolution),
+            "B2": quantise(predicted["B2"] + carried[3], resolution),
+        }
+
+        rows.append((
+            loaded["TZ"],
+            loaded["AY"],
+            loaded["AZ"],
+            kwargs.get("tool_r", 127.0),
+            readings["A1"],
+            readings["A2"],
+            readings["B1"],
+            readings["B2"],
+        ))
+
+    return rows
+
+
 SCENARIOS = {
     "CLEAN": scenario_clean,
     "ONE_OUTLIER": scenario_one_outlier,
@@ -429,6 +573,9 @@ SCENARIOS = {
     "TOOL_DRIFT": scenario_tool_drift,
     "POOR_REPEATABILITY": scenario_poor_repeatability,
     "IDENTICAL_LOADED": scenario_identical_loaded,
+    # Grounded in the real 2014 shop log rather than in an assumption.
+    "THERMAL_RAMP": scenario_thermal_ramp,
+    "CORRELATED_NOISE": scenario_correlated_noise,
 }
 
 
